@@ -124,6 +124,8 @@
         <DCCReference Include="TimeLineComponent\MotionCore.pas"/>
         <DCCReference Include="TimeLineComponent\MotionTimeline.pas"/>
         <DCCReference Include="TimeLineComponent\MotionCurveEditor.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionPreview.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionDock.pas"/>
         <DCCReference Include="TimeLineComponent\MotionEditor.pas"/>
         <DCCReference Include="TimeLineComponent\MotionRegistration.pas"/>
         <DCCReference Include="Container\FMXContainer.pas"/>

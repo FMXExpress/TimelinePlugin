@@ -2,17 +2,22 @@ unit MotionEditor;
 
 interface
 
-uses MotionTimeline;
+uses System.Classes, Vcl.Forms, Vcl.Controls, MotionTimeline;
+
+function CreateMotionPanel(Host: TWinControl; Line: TMotionTimeline;
+  OnApply: TNotifyEvent): TForm;
+procedure SelectMotionTarget(Panel: TForm; Target: TMotionTarget);
+function MotionPanelDirty(Panel: TForm): Boolean;
 
 function EditMotionTimeline(Line: TMotionTimeline): Boolean;
 
 implementation
 
 uses
-  Winapi.Windows, System.Classes, System.Types, System.SysUtils, System.Math,
-  System.Diagnostics, System.Generics.Collections, Vcl.Forms, Vcl.Graphics, Vcl.Dialogs,
-  Vcl.Controls, Vcl.ExtCtrls, Vcl.StdCtrls,
-  MotionCore, MotionCurveEditor;
+  Winapi.Windows, System.Types, System.SysUtils, System.Math,
+  System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
+  Vcl.ExtCtrls, Vcl.StdCtrls,
+  MotionCore, MotionCurveEditor, MotionPreview;
 
 const
   LabelWidth = 148;
@@ -37,6 +42,17 @@ type
   TMotionWindow = class(TForm)
   private
     Doc: TEditState;
+    Source: TMotionTimeline;
+    Baseline: TBytes;
+    AfterApply: TNotifyEvent;
+    Dirty, Embedded: Boolean;
+    Preview: TMotionPreview;
+    AutoKey: TCheckBox;
+    MonitorTimer: TTimer;
+    LastTarget: TMotionTarget;
+    LastPose: TMotionPose;
+    LastFrame: Integer;
+    LastChange: UInt64;
     UndoList, RedoList: THistory;
     Grid, Stage: TPaintBox;
     Scroll, Rows: TScrollBar;
@@ -80,6 +96,12 @@ type
     procedure RefreshPaint(Sender: TObject);
     procedure Tick(Sender: TObject);
     procedure Setup(Line: TMotionTimeline);
+    procedure Reload;
+    procedure SyncTargets(Sender: TObject);
+    procedure Monitor(Sender: TObject);
+    procedure RecordPose;
+  protected
+    procedure Notification(AComponent: TComponent; Operation: TOperation); override;
   public
     destructor Destroy; override;
   end;
@@ -108,6 +130,9 @@ end;
 destructor TMotionWindow.Destroy;
 begin
   if Assigned(Timer) then Timer.Enabled := False;
+  if Assigned(MonitorTimer) then MonitorTimer.Enabled := False;
+  Source := nil;
+  FreeAndNil(Preview);
   Pending.Free;
   Clip.Free;
   Doc.Free;
@@ -116,10 +141,166 @@ begin
   inherited;
 end;
 
-procedure TMotionWindow.Setup(Line: TMotionTimeline);
+// Compare the authored tracks before replacing them. Object Inspector edits
+// made while the nonmodal draft was open must never be silently overwritten.
+function TrackData(Line: TMotionTimeline): TBytes;
+var
+  S: TMemoryStream;
+  W: TWriter;
+  I: Integer;
+  T: TMotionTrack;
+begin
+  S := TMemoryStream.Create;
+  try
+    W := TWriter.Create(S,4096);
+    try
+      W.WriteInteger(Line.FrameCount);
+      for I := 0 to Line.Tracks.Count - 1 do
+      begin
+        T := Line.Tracks[I];
+        W.WriteString(IntToHex(NativeUInt(T.Target),SizeOf(Pointer)*2));
+        W.WriteString(T.TrackName);
+        W.WriteBoolean(T.Hidden);
+        W.WriteBoolean(T.Locked);
+        T.Channel.WriteKeys(W);
+      end;
+    finally
+      W.Free;
+    end;
+    SetLength(Result,S.Size);
+    Move(S.Memory^, Result[0], S.Size);
+  finally
+    S.Free;
+  end;
+end;
+
+procedure TMotionWindow.SyncTargets(Sender: TObject);
 var
   I: Integer;
   C: TComponent;
+  Old: TObject;
+begin
+  if (Source = nil) or (Source.Owner = nil) then Exit;
+  Old := nil;
+  if Targets.ItemIndex >= 0 then Old := Targets.Items.Objects[Targets.ItemIndex];
+  Targets.Items.BeginUpdate;
+  try
+    Targets.Clear;
+    for I := 0 to Source.Owner.ComponentCount - 1 do
+    begin
+      C := Source.Owner.Components[I];
+      if (C is TMotionTarget) and (C.Name <> '') then
+      begin
+        Targets.Items.AddObject(C.Name, C);
+        C.FreeNotification(Self);
+      end;
+    end;
+    if Targets.Items.Count > 0 then Targets.ItemIndex := Max(0,Targets.Items.IndexOfObject(Old));
+    for I := 0 to Doc.Tracks.Count - 1 do
+      if Assigned(Doc.Tracks[I].Target) then Doc.Tracks[I].Target.FreeNotification(Self);
+  finally
+    Targets.Items.EndUpdate;
+  end;
+end;
+
+procedure TMotionWindow.Notification(AComponent: TComponent; Operation: TOperation);
+var
+  I: Integer;
+  State: TEditState;
+  procedure Detach(D: TEditState);
+  var J: Integer;
+  begin
+    for J := 0 to D.Tracks.Count - 1 do
+      if D.Tracks[J].Target = AComponent then D.Tracks[J].Target := nil;
+  end;
+begin
+  inherited;
+  if (Operation <> opRemove) or (Source = nil) then Exit;
+  if AComponent = Source then
+  begin
+    Source := nil;
+    Timer.Enabled := False;
+    if Assigned(MonitorTimer) then MonitorTimer.Enabled := False;
+    Enabled := False;
+    FreeAndNil(Preview);
+    Hide;
+    Exit;
+  end;
+  if not (AComponent is TMotionTarget) then Exit;
+  if LastTarget = AComponent then LastTarget := nil;
+  I := Targets.Items.IndexOfObject(AComponent);
+  if I >= 0 then Targets.Items.Delete(I);
+  Detach(Doc);
+  for State in UndoList do Detach(State);
+  for State in RedoList do Detach(State);
+  FitWidth := 0;
+  RefreshPaint(nil);
+end;
+
+procedure TMotionWindow.Reload;
+begin
+  Timer.Enabled := False;
+  FreeAndNil(Pending);
+  Drag := False;
+  Scrub := False;
+  UndoList.Clear;
+  RedoList.Clear;
+  Doc.Tracks.Assign(Source.Tracks);
+  Doc.Duration := Source.FrameCount;
+  FPS := Source.FPS;
+  Doc.Row := 0;
+  Doc.Frame := 0;
+  SingleCell;
+  LastTarget := nil;
+  FitWidth := 0;
+  SyncTargets(nil);
+  Baseline := TrackData(Source);
+  Dirty := False;
+  RefreshView;
+end;
+
+procedure TMotionWindow.RecordPose;
+begin
+  if (Selected = nil) or (Selected.Target = nil) or not Editable(Doc.Row,1) then Exit;
+  SaveStep;
+  Selected.Channel.Put(Doc.Frame, Selected.Capture, CurrentEase);
+  LastTarget := nil;
+  RefreshView;
+end;
+
+procedure TMotionWindow.Monitor(Sender: TObject);
+var
+  P: TMotionPose;
+begin
+  if not Showing or not AutoKey.Checked or Timer.Enabled or Drag or Scrub or
+    Assigned(Pending) or (Selected = nil) or Selected.Locked or Selected.Hidden or
+    (Selected.Target = nil) then
+  begin
+    LastTarget := nil;
+    Exit;
+  end;
+  P := Selected.Capture;
+  if (LastTarget <> Selected.Target) or (LastFrame <> Doc.Frame) then
+  begin
+    LastTarget := Selected.Target;
+    LastPose := P;
+    LastFrame := Doc.Frame;
+    LastChange := 0;
+    Exit;
+  end;
+  if (P.X = LastPose.X) and (P.Y = LastPose.Y) and (P.Angle = LastPose.Angle)
+    and (P.ScaleX = LastPose.ScaleX) and (P.ScaleY = LastPose.ScaleY)
+    and (P.Visible = LastPose.Visible) and (P.Opacity = LastPose.Opacity) then Exit;
+  if (LastChange = 0) or (GetTickCount64 - LastChange > 500) then SaveStep;
+  LastChange := GetTickCount64;
+  LastPose := P;
+  FitWidth := 0;
+  Selected.Channel.Put(Doc.Frame,P,CurrentEase);
+  RefreshView;
+end;
+
+procedure TMotionWindow.Setup(Line: TMotionTimeline);
+var
   E: TMotionEase;
   Bar, Footer, Panel: TPanel;
   function Strip(Where: TAlign; H: Integer): TPanel;
@@ -154,6 +335,8 @@ var
     Result.OnMouseUp := Up;
   end;
 begin
+  Source := Line;
+  Source.FreeNotification(Self);
   Cell := 16;
   Doc := TEditState.Create;
   Doc.Tracks.Assign(Line.Tracks);
@@ -176,13 +359,8 @@ begin
   Targets.Parent := Bar;
   Targets.Style := csDropDownList;
   Targets.SetBounds(8, 8, 150, 25);
-  for I := 0 to Line.Owner.ComponentCount - 1 do
-  begin
-    C := Line.Owner.Components[I];
-    if (C is TMotionTarget) and (C.Name <> '') then
-      Targets.Items.AddObject(C.Name, C);
-  end;
-  if Targets.Items.Count > 0 then Targets.ItemIndex := 0;
+  Targets.OnDropDown := SyncTargets;
+  SyncTargets(nil);
   Button(Bar,164,72,1,'+ Track');
   Button(Bar,240,78,2,'F5 Extend');
   Button(Bar,322,68,3,'F6 Key');
@@ -206,6 +384,17 @@ begin
   Button(Bar,310,84,20,'Move up');
   Button(Bar,398,88,21,'Move down');
   Button(Bar,490,110,22,'Edit curve...');
+  Button(Bar,605,115,23,'FMX preview');
+  Button(Bar,725,115,24,'Capture pose');
+  if Embedded then
+  begin
+    AutoKey := TCheckBox.Create(Self);
+    AutoKey.Parent := Bar;
+    AutoKey.SetBounds(850,9,105,23);
+    AutoKey.Name := 'AutoKey';
+    AutoKey.Caption := 'Auto key';
+    AutoKey.OnClick := Monitor;
+  end;
   Footer := Strip(alBottom, 40);
   Status := TLabel.Create(Self);
   Status.Parent := Footer;
@@ -217,8 +406,21 @@ begin
   Onion.Caption := 'Onion skin';
   Onion.OnClick := RefreshPaint;
   Button(Footer,680,88,10,'Edit pose');
-  Button(Footer,776,88,0,'Cancel',mrCancel);
-  Button(Footer,870,92,0,'Apply',mrOk);
+  if Embedded then
+  begin
+    Button(Footer,776,88,26,'Revert');
+    Button(Footer,870,92,25,'Apply');
+    Baseline := TrackData(Line);
+    MonitorTimer := TTimer.Create(Self);
+    MonitorTimer.Name := 'RecordTimer';
+    MonitorTimer.Interval := 125;
+    MonitorTimer.OnTimer := Monitor;
+  end
+  else
+  begin
+    Button(Footer,776,88,0,'Cancel',mrCancel);
+    Button(Footer,870,92,0,'Apply',mrOk);
+  end;
   Button(Footer,458,38,15,'-');
   Button(Footer,500,38,16,'+');
   Panel := Strip(alBottom, 212);
@@ -391,6 +593,7 @@ procedure TMotionWindow.SaveStep;
 begin
   Timer.Enabled := False;
   if not Drag then FitWidth := 0;
+  Dirty := True;
   UndoList.Add(Doc.Clone);
   if UndoList.Count > 64 then UndoList.Delete(0);
   RedoList.Clear;
@@ -400,6 +603,7 @@ procedure TMotionWindow.Restore(FromList, ToList: THistory);
 begin
   if FromList.Count = 0 then Exit;
   FitWidth := 0;
+  Dirty := True;
   ToList.Add(Doc);
   Doc := FromList.Extract(FromList.Last);
 end;
@@ -425,6 +629,10 @@ begin
   Easing.ItemIndex := Ord(CurrentEase);
   Status.Caption := Format('Frame %d / %d     %d fps     %.2f s     Shift+drag selects keys',
     [Doc.Frame + 1, Doc.Duration, FPS, Doc.Frame / FPS]);
+  if Dirty and Embedded then Status.Caption := '* ' + Status.Caption;
+  if Embedded and Assigned(AutoKey) and AutoKey.Checked and
+    ((LastFrame <> Doc.Frame) or (Selected = nil) or (LastTarget <> Selected.Target)) then Monitor(nil);
+  if Assigned(Preview) and Preview.Visible then Preview.ShowFrame(Doc.Tracks, Doc.Frame);
   RefreshPaint(nil);
 end;
 
@@ -436,6 +644,7 @@ var
   Values: TArray<string>;
   NewName: string;
   Dest: Integer;
+  Current: TBytes;
 begin
   ID := TComponent(Sender).Tag;
   if ID in [5,11,12,13] then
@@ -458,6 +667,38 @@ begin
     Exit;
   end;
   Timer.Enabled := False;
+  case ID of
+    23: begin
+      if Preview = nil then Preview := TMotionPreview.Create(Self);
+      Preview.ShowFrame(Doc.Tracks, Doc.Frame);
+      Exit;
+    end;
+    24: begin
+      RecordPose;
+      Exit;
+    end;
+    25: begin
+      if Assigned(AutoKey) and AutoKey.Checked then Monitor(nil);
+      Current := TrackData(Source);
+      if (Length(Current) <> Length(Baseline)) or
+        not CompareMem(@Current[0],@Baseline[0],Length(Current)) then
+      begin
+        Status.Caption := 'Source changed. Revert to load it before applying.';
+        Exit;
+      end;
+      Source.Tracks := Doc.Tracks;
+      Source.FrameCount := Doc.Duration;
+      Baseline := TrackData(Source);
+      Dirty := False;
+      RefreshView;
+      if Assigned(AfterApply) then AfterApply(Self);
+      Exit;
+    end;
+    26: begin
+      Reload;
+      Exit;
+    end;
+  end;
   T := Selected;
   if (T = nil) and (ID in [2,3,4,5,9,10,17..22]) then Exit;
   if (ID in [2,3,4,9,10,17,20,21]) and not Editable(Doc.Row, 1) then Exit;
@@ -955,6 +1196,58 @@ begin
       RefreshView;
     end;
     if not ValidDrop then Status.Caption := 'Drop blocked: occupied keys or insufficient space.';
+  end;
+end;
+
+procedure SelectMotionTarget(Panel: TForm; Target: TMotionTarget);
+var
+  W: TMotionWindow;
+  I: Integer;
+begin
+  if not (Panel is TMotionWindow) or (Target = nil) then Exit;
+  W := TMotionWindow(Panel);
+  if W.Drag or W.Scrub or Assigned(W.Pending) or not W.Showing then Exit;
+  W.SyncTargets(nil);
+  W.Targets.ItemIndex := W.Targets.Items.IndexOfObject(Target);
+  for I := 0 to W.Doc.Tracks.Count - 1 do
+    if W.Doc.Tracks[I].Target = Target then
+    begin
+      if I <> W.Doc.Row then
+      begin
+        W.Doc.Row := I;
+        W.SingleCell;
+        W.RefreshView;
+      end;
+      W.Monitor(nil);
+      Exit;
+    end;
+end;
+
+function MotionPanelDirty(Panel: TForm): Boolean;
+begin
+  Result := (Panel is TMotionWindow) and TMotionWindow(Panel).Dirty;
+end;
+
+function CreateMotionPanel(Host: TWinControl; Line: TMotionTimeline;
+  OnApply: TNotifyEvent): TForm;
+var
+  W: TMotionWindow;
+begin
+  W := TMotionWindow.CreateNew(Host);
+  try
+    W.Embedded := True;
+    W.AfterApply := OnApply;
+    W.BorderStyle := bsNone;
+    W.Setup(Line);
+    W.Position := poDesigned;
+    W.Parent := Host;
+    W.SetBounds(0,0,Max(985,Host.ClientWidth),Max(490,Host.ClientHeight));
+    W.Anchors := [akLeft,akTop,akRight,akBottom];
+    W.Show;
+    Result := W;
+  except
+    W.Free;
+    raise;
   end;
 end;
 

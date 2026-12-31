@@ -26,7 +26,7 @@ Click frame 31 on the same row. Press F6 and drag in the preview, or use
 **Edit pose** to enter X, Y, rotation in degrees, scale and opacity. Click
 frame 1 and choose **Ease in**. Enter toggles preview. Use the onion skin
 checkbox to see neighboring poses. Apply commits the draft to the form.
-Cancel discards it. Save and reopen the form to check the result.
+Revert reloads the source. In the modal dialog, Cancel discards the draft. Save and reopen the form to check the result.
 
 | Action | Behavior |
 | --- | --- |
@@ -111,16 +111,37 @@ Motion.GotoAndPlay(0);
 TryGetLabelFrame returns False for unknown, duplicate or invalid entries.
 Jumping to an invalid name raises EArgumentException without changing playback.
 
-## Current scope
+## Docked authoring
 
-The new editor is a modal VCL component editor. The original timeline keeps
-its dock. The preview uses parent-local outlines, including rotation and signed scale.
-Opacity dims the outline to a minimum of 20% for editing. The preview does
-not reproduce nested transforms, clipping, styles
-or live control rendering. Runtime applies all six numeric channels and
-visibility. Prefer controls in one parent with Align=None. The preview loops
-independently of the runtime Loop property. Animation editing uses a separate
-draft and never invokes application event handlers during scrubbing.
+Double-click TMotionTimeline to open the dock. The component context menu
+also offers a modal dialog. The original TTimeLine keeps its own dock.
+
+1. Select one bound FMX control on the same designer to select its track.
+   For a new control, select it and click **+ Track**.
+2. Choose a frame. **Capture pose** records the current control properties.
+   With **Auto key** checked, changes to the selected control's position,
+   scale, rotation, opacity or visibility record a full pose in the draft.
+   The monitor samples every 125 ms and groups changes within 500 ms.
+   It pauses during playback, on hidden or locked tracks and while scrubbing.
+   Changes between samples may be missed. Capture pose records explicitly.
+3. Click **FMX preview** to play or scrub against separate visual controls.
+   The inline preview remains an outline editor. Close the FMX window to stop
+   updates. Reopen it to preview again.
+4. **Apply** commits the tracks and duration and marks the designer modified.
+   **Revert** discards the draft and reloads current data. Changes to source
+   tracks or duration made outside the panel block Apply until you reload.
+   Apply before saving or closing the designer. Closing the designer or
+   deleting the timeline disposes of unapplied edits.
+
+Editing a control in the Form Designer changes the actual component. Timeline
+undo and Revert affect the animation draft only. Scrubbing never writes poses
+to those controls. Selection sync runs from the designer to the timeline only.
+
+The FMX window uses visual copies for standard circles, ellipses, rectangles,
+images, buttons, labels and text. Other controls get named placeholders.
+Use a common parent and Align=None. Visual copies do not reproduce nested
+transforms, clipping, custom styles or effects. Draw order follows the tracks.
+The preview loops independently of the runtime Loop property.
 
 To regression-test the original editor, open the original demo, switch between
 two timelines, scrub past both edges, cancel a deletion, confirm a deletion
@@ -130,9 +151,9 @@ on a disposable copy, then delete the selected timeline and close the form.
 
 Build Tests/MotionHarness.dpr as a Windows console application and run it
 without arguments to try the editor on a disposable two-track animation.
-The harness and IDE share EditMotionTimeline, including the actual VCL form,
-preview, curve dialog, event handlers and draft commit logic. Only
-MotionRegistration uses the Delphi component editor API for this editor.
+Use -dock for a resizable host with Apply and Revert. The harness and IDE
+share the same VCL form, preview, curve dialog, handlers and draft commit logic.
+MotionRegistration and MotionDock provide the IDE-specific integration.
 
 On Windows, Tests/verify.cmd includes the harness in its Win32 checks.
 For a Win64 build, use a RAD Studio command prompt at the repository root.
@@ -147,7 +168,9 @@ build\MotionHarness.exe -test -capture
 
 The automated mode clicks buttons and invokes the real keyboard and pointer
 handlers. It checks Cancel, locked edits, key creation, pose dragging,
-retiming, undo/redo, blank keys, custom easing and Apply. Optional -capture
+retiming, undo/redo, blank keys, custom easing and Apply. It then tests
+repeated embedded commits, external edit conflicts, Revert, target selection,
+auto key, FMX preview and disposal while playing. Optional -capture
 writes timeline.bmp and curve.bmp in the working directory. A passing run
 prints PASS and exits with code 0. Use a desktop session.
 

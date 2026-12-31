@@ -9,6 +9,7 @@ uses
   MotionCore in '..\TimeLineComponent\MotionCore.pas',
   MotionTimeline in '..\TimeLineComponent\MotionTimeline.pas',
   MotionCurveEditor in '..\TimeLineComponent\MotionCurveEditor.pas',
+  MotionPreview in '..\TimeLineComponent\MotionPreview.pas',
   MotionEditor in '..\TimeLineComponent\MotionEditor.pas';
 
 type
@@ -16,6 +17,11 @@ type
     Timer: Vcl.ExtCtrls.TTimer;
     Pass: Integer;
     Failure: string;
+    ApplyCount: Integer;
+    AppliedDuration: Integer;
+    EmbeddedLine: TMotionTimeline;
+    procedure Applied(Sender: TObject);
+    procedure TestEmbedded(Line: TMotionTimeline);
     procedure Drive(Sender: TObject);
     procedure Run(Line: TMotionTimeline);
   end;
@@ -36,6 +42,80 @@ begin
       Exit;
     end;
   raise Exception.Create('Button missing: ' + Title);
+end;
+
+procedure TDriver.Applied(Sender: TObject);
+begin
+  Inc(ApplyCount);
+  AppliedDuration := EmbeddedLine.FrameCount;
+end;
+
+procedure TDriver.TestEmbedded(Line: TMotionTimeline);
+var
+  Host, Editor: Vcl.Forms.TForm;
+  InitialDuration: Integer;
+  RecordTimer: Vcl.ExtCtrls.TTimer;
+  Ground: TMotionTarget;
+  OriginalX: Single;
+begin
+  InitialDuration := Line.FrameCount;
+  EmbeddedLine := Line;
+  ApplyCount := 0;
+  Host := Vcl.Forms.TForm.CreateNew(nil);
+  try
+    Host.ClientWidth := 1100;
+    Host.ClientHeight := 720;
+    Host.Show;
+    Editor := CreateMotionPanel(Host, Line, Applied);
+    Check((Editor.Parent = Host) and (Editor.Owner = Host) and Editor.Visible,
+      'Embedded editor must be a visible child owned by the host');
+    Press(Editor, 'F5 Extend');
+    Check((ApplyCount = 0) and (Line.FrameCount = InitialDuration),
+      'Draft leaked into source before first apply');
+    Press(Editor, 'Apply');
+    Check((ApplyCount = 1) and (AppliedDuration = InitialDuration + 1)
+      and Editor.Visible, 'First apply must commit before notifying and stay open');
+    Press(Editor, 'F5 Extend');
+    Press(Editor, 'Apply');
+    Check((ApplyCount = 2) and (AppliedDuration = InitialDuration + 2)
+      and Editor.Visible, 'Second apply lost edits or closed the panel');
+
+    // An external Object Inspector change must survive discarding the draft.
+    Press(Editor, 'Drop track');
+    Line.FrameCount := InitialDuration + 10;
+    Press(Editor, 'Apply');
+    Check((ApplyCount = 2) and (Line.Tracks.Count = 2), 'External edit was overwritten');
+    Press(Editor, 'Revert');
+    Check((ApplyCount = 2) and (Line.FrameCount = InitialDuration + 10)
+      and (Line.Tracks.Count = 2) and Editor.Visible, 'Revert wrote to source');
+    Press(Editor, 'F5 Extend');
+    Press(Editor, 'Apply');
+    Check((ApplyCount = 3) and (AppliedDuration = InitialDuration + 11)
+      and (Line.Tracks.Count = 2), 'Revert did not reload current source');
+    Ground := Line.Tracks[1].Target;
+    OriginalX := Ground.Position.X;
+    SelectMotionTarget(Editor, Ground);
+    TCheckBox(Editor.FindComponent('AutoKey')).Checked := True;
+    RecordTimer := Editor.FindComponent('RecordTimer') as Vcl.ExtCtrls.TTimer;
+    RecordTimer.OnTimer(RecordTimer);
+    Ground.Position.X := OriginalX + 20;
+    RecordTimer.OnTimer(RecordTimer);
+    Check(MotionPanelDirty(Editor) and (Line.Tracks[1].Channel.Sample(0).X = OriginalX),
+      'Auto key did not isolate the draft');
+    Press(Editor, 'Apply');
+    Check((ApplyCount = 4) and (Line.Tracks[1].Channel.Sample(0).X = OriginalX + 20),
+      'Selected track did not record the target');
+    Press(Editor, 'FMX preview');
+    Check(Ground.Position.X = OriginalX + 20, 'Preview modified source');
+    Press(Editor, 'Drop track');
+    Press(Editor, 'Play / II');
+    // The host must destroy its playing child without committing pending edits.
+  finally
+    Host.Free;
+    EmbeddedLine := nil;
+  end;
+  Check((ApplyCount = 4) and (Line.Tracks.Count = 2)
+    and (Line.FrameCount = InitialDuration + 11), 'Closing host changed source');
 end;
 
 procedure Snapshot(F: Vcl.Forms.TForm; const Name: string);
@@ -145,6 +225,7 @@ begin
     Check((A.Sample(12).X > 48) and (A.Sample(12).Y > 32), 'Stage drag');
     Check(A.HasKey(15) and not A.Sample(15).Visible, 'Blank key');
     Check((A[0].Ease = meCustom) and (Abs(A[0].Curve.X2 - 0.58) < 0.001), 'Custom ease');
+    TestEmbedded(Line);
     Writeln('PASS MotionHarness');
   finally
     Timer.Free;
@@ -159,6 +240,7 @@ var
   FloorLine: TRectangle;
   Track: TMotionTrack;
   Driver: TDriver;
+  Host: Vcl.Forms.TForm;
 begin
   Vcl.Forms.Application.Initialize;
   Owner := TComponent.Create(nil);
@@ -185,6 +267,22 @@ begin
         Driver.Run(Line);
       finally
         Driver.Free;
+      end;
+    end
+    else if FindCmdLineSwitch('dock', True) then
+    begin
+      Host := Vcl.Forms.TForm.CreateNew(nil);
+      try
+        Host.Caption := 'Embedded motion editor / disposable sample';
+        Host.ClientWidth := 1060;
+        Host.ClientHeight := 640;
+        Host.Constraints.MinWidth := 1024;
+        Host.Constraints.MinHeight := 560;
+        Host.Position := poScreenCenter;
+        CreateMotionPanel(Host, Line, nil);
+        Host.ShowModal;
+      finally
+        Host.Free;
       end;
     end
     else if EditMotionTimeline(Line) then

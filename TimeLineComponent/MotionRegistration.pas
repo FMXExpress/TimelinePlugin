@@ -7,7 +7,7 @@ procedure Register;
 implementation
 
 uses
-  System.Classes, DesignIntf, DesignEditors, MotionTimeline, MotionEditor;
+  System.Classes, DesignIntf, DesignEditors, MotionTimeline, MotionEditor, MotionDock;
 
 type
   TMotionComponentEditor = class(TComponentEditor)
@@ -19,22 +19,25 @@ type
 
 procedure TMotionComponentEditor.Edit;
 begin
-  if EditMotionTimeline(Component as TMotionTimeline) then Designer.Modified;
+  OpenMotionDock(Component as TMotionTimeline, Designer);
 end;
 
 function TMotionComponentEditor.GetVerbCount: Integer;
 begin
-  Result := 1;
+  Result := 2;
 end;
 
 function TMotionComponentEditor.GetVerb(Index: Integer): string;
 begin
-  Result := 'Edit motion timeline...';
+  if Index = 0 then Result := 'Show motion timeline'
+  else Result := 'Edit motion timeline in dialog...';
 end;
 
 procedure TMotionComponentEditor.ExecuteVerb(Index: Integer);
 begin
-  Edit;
+  if Index = 0 then Edit
+  else if AllowMotionModal(Component as TMotionTimeline) then
+    if EditMotionTimeline(Component as TMotionTimeline) then Designer.Modified;
 end;
 
 procedure Register;
