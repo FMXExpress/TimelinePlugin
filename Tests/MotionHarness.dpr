@@ -7,6 +7,7 @@ uses
   FMX.Forms, FMX.Objects,
   Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Graphics,
   MotionCore in '..\TimeLineComponent\MotionCore.pas',
+  MotionPresets in '..\TimeLineComponent\MotionPresets.pas',
   MotionTimeline in '..\TimeLineComponent\MotionTimeline.pas',
   MotionCurveEditor in '..\TimeLineComponent\MotionCurveEditor.pas',
   MotionPreview in '..\TimeLineComponent\MotionPreview.pas',
@@ -185,6 +186,13 @@ begin
     Gesture(Grid,156+16*15,39,0,0);
     Key(VK_F7);
     Key(VK_HOME);
+    Gesture(Grid,156,65,0,0);
+    Press(F,'Apply preset (frames)');
+    Gesture(Grid,156,39,0,0);
+    TCheckBox(F.FindComponent('PathMode')).Checked := True;
+    Gesture(Stage,110,100,35,30);
+    Press(F,'Straighten');
+    Press(F,'Undo');
     Pass := 2;
     Timer.Enabled := True;
     Press(F,'Edit curve...');
@@ -225,6 +233,9 @@ begin
     Check((A.Sample(12).X > 48) and (A.Sample(12).Y > 32), 'Stage drag');
     Check(A.HasKey(15) and not A.Sample(15).Visible, 'Blank key');
     Check((A[0].Ease = meCustom) and (Abs(A[0].Curve.X2 - 0.58) < 0.001), 'Custom ease');
+    Check(A[0].Curved and (A[0].BendY > 0), 'Motion path undo');
+    Check(Line.Tracks[1].Channel.HasKey(Line.FPS-1) and
+      (Line.Tracks[1].Channel.Sample(0).Opacity = 0), 'Fade preset');
     TestEmbedded(Line);
     Writeln('PASS MotionHarness');
   finally
@@ -253,6 +264,7 @@ begin
     FloorLine.SetBounds(32,300,576,2);
     Line := TMotionTimeline.Create(Owner);
     Line.Name := 'Harness';
+    Line.FrameLabels.Add('Contact=30');
     Track := Line.Tracks.Bind(Ball);
     Track.Channel.Put(0,Track.Capture,meIn);
     Track.Channel.Put(30,TMotionPose.AtXY(296,252),meOut);

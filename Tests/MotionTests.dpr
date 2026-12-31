@@ -181,6 +181,100 @@ begin
   end;
 end;
 
+procedure TestMotionPath;
+var
+  A: TMotionChannel;
+  P: TMotionPose;
+  Curve: TMotionCurve;
+  Rows: TMotionChannels;
+  Block: TMotionBlock;
+  procedure RoundTrip(ExpectedVersion: Integer);
+  var
+    S: TMemoryStream;
+    W: TWriter;
+    R: TReader;
+  begin
+    S := TMemoryStream.Create;
+    try
+      W := TWriter.Create(S, 1024);
+      try
+        A.WriteKeys(W);
+      finally
+        W.Free;
+      end;
+      S.Position := 0;
+      R := TReader.Create(S, 1024);
+      try
+        R.ReadListBegin;
+        Check(R.ReadInteger = ExpectedVersion, 'minimal path format version');
+      finally
+        R.Free;
+      end;
+      S.Position := 0;
+      R := TReader.Create(S, 1024);
+      try
+        A.ReadKeys(R);
+      finally
+        R.Free;
+      end;
+    finally
+      S.Free;
+    end;
+  end;
+begin
+  A := TMotionChannel.Create;
+  try
+    A.Put(0, TMotionPose.AtXY(0, 0), meLinear);
+    P := TMotionPose.AtXY(80, 40);
+    P.Angle := 90;
+    A.Put(8, P, meHold);
+    A.SetBend(0, 8, -24);
+    P := A.Sample(4);
+    Check((P.X = 48) and (P.Y = -4) and (P.Angle = 45), 'path midpoint');
+    Check((A.Sample(0).X = 0) and (A.Sample(8).Y = 40), 'fixed path endpoints');
+    try
+      A.SetBend(1, 0, 0);
+      Check(False, 'non-key bend accepted');
+    except
+      on ERangeError do ;
+    end;
+    A.Put(0, A[0].Pose, meIn);
+    P := A.Sample(4);
+    Check((P.X = 26) and (P.Y = -8), 'path uses eased time');
+    A.Put(0, A[0].Pose, meHold);
+    Check(A.Sample(4).X = 0, 'hold ignores path');
+    Curve := TMotionCurve.Standard;
+    Curve.X1 := 0;
+    Curve.X2 := 0;
+    Curve.Y1 := 0;
+    A.PutCustom(0, A[0].Pose, Curve);
+    Check(Abs(A.Sample(1).Y + 4) < 0.0001, 'custom ease preserves bend');
+    SetLength(Rows, 1);
+    Rows[0] := A;
+    Block := TMotionBlock.Create(Rows, 0, 8);
+    try
+      Check(Block.Place(Rows, 12, 24), 'copy path');
+      Check(Block.Place(Rows, 13, 24, 12), 'move path');
+    finally
+      Block.Free;
+    end;
+    RoundTrip(3);
+    Check((A.Count = 4) and A[2].Curved and not A[3].Curved and
+      (Abs(A.Sample(14).X - 48) < 0.0001) and (A[2].BendY = -24),
+      'mixed custom curve and path stream');
+    A.SetBend(0, 0, 0);
+    A.SetBend(13, 0, 0);
+    RoundTrip(2);
+    Check(not A[0].Curved and (Abs(A.Sample(1).Y - 20) < 0.0001), 'clear path');
+    A.DeleteRange(13, 21);
+    A.Put(0, A[0].Pose, meLinear);
+    RoundTrip(1);
+    Check(not A[0].Curved and (A.Sample(4).Y = 20), 'plain track keeps v1');
+  finally
+    A.Free;
+  end;
+end;
+
 procedure Run;
 var
   A, B: TMotionChannel;
@@ -258,6 +352,7 @@ begin
   try
     TestKeyBlocks;
     TestCustomCurve;
+    TestMotionPath;
     Run;
     Writeln('PASS MotionTests');
   except

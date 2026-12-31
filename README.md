@@ -69,9 +69,30 @@ is elapsed time and the vertical axis is progress. Both are bounded to 0..1.
 Apply the curve, preview with Enter, then Apply the timeline. The curve
 belongs to the starting key and travels with it during copy and retiming.
 
-The reader accepts MotionKeys versions 1 and 2. Tracks with custom easing
-require version 2. Tracks using only built-in easing still write version 1.
-Upgrade the runtime and design package together before saving custom curves.
+## Motion paths and animation presets
+
+Select a span between two visible keys and enable **Drag motion path**.
+Drag anywhere in the outline stage to offset the midpoint of the path.
+The guide follows the control's top-left position. **Straighten** removes the
+bend. Dragging a hold converts it to a linear tween. Existing easing determines
+how fast the control travels along the path. A path has one bend per span.
+Disable path mode to move poses again.
+
+For a quick animation, choose Fade in, Fade out, Slide in, Pulse, Spin or
+Bounce. Set the length in frames (both endpoints included, at least four)
+and click **Apply preset (frames)**. The preset starts at the playhead and
+extends the document when needed. It replaces the starting pose and its
+outgoing easing with editable keys. The editor blocks an existing custom
+curve or path at the start and any later key within the requested interval.
+Undo removes the entire preset in one step. Fade out ends at zero opacity
+while the control remains visible.
+
+Ruler flags mark named frames. Text appears where there is room. Arrows
+identify tweens and arcs indicate spans with a bend.
+
+MotionKeys versions 1 through 3 are readable. Paths use version 3, custom
+easing on straight tracks uses version 2, and other tracks use version 1.
+Upgrade the runtime and design package together before saving custom curves or paths.
 
 ## Runtime
 
@@ -161,6 +182,7 @@ For a Win64 build, use a RAD Studio command prompt at the repository root.
 ```bat
 if not exist build mkdir build
 dcc64 -B -Ebuild -N0build Tests\MotionTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionPresetTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionFMXTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionHarness.dpr
 build\MotionHarness.exe -test -capture
@@ -174,7 +196,7 @@ auto key, FMX preview and disposal while playing. Optional -capture
 writes timeline.bmp and curve.bmp in the working directory. A passing run
 prints PASS and exits with code 0. Use a desktop session.
 
-On Linux, copy the three Win64 executables into build and run
+On Linux, copy the four Win64 executables into build and run
 `bash Tests/run-wine.sh build`. Set WINE to the path of your Wine launcher
 if necessary. Without DISPLAY the script uses xvfb-run (requires Xvfb and
 xauth). Wine needs local Unix socket support. Use a dedicated Wine prefix.

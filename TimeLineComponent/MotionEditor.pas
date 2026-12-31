@@ -17,7 +17,7 @@ uses
   Winapi.Windows, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
   Vcl.ExtCtrls, Vcl.StdCtrls,
-  MotionCore, MotionCurveEditor, MotionPreview;
+  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets;
 
 const
   LabelWidth = 148;
@@ -72,8 +72,15 @@ type
 
 
     StartPose: TMotionPose;
+    PathMode: TCheckBox;
+    PathKey: TMotionKey;
+    Presets: TComboBox;
+    SpanLength: TEdit;
     Zoom: Double;
     FitLeft, FitTop, FitWidth, FitHeight: Double;
+    function PathIndex: Integer;
+    procedure InsertPreset;
+
     function Channels(First, N: Integer): TMotionChannels;
     procedure SingleCell;
     procedure EditKeys(ID: Integer);
@@ -302,6 +309,7 @@ end;
 procedure TMotionWindow.Setup(Line: TMotionTimeline);
 var
   E: TMotionEase;
+  Kind: TMotionPreset;
   Bar, Footer, Panel: TPanel;
   function Strip(Where: TAlign; H: Integer): TPanel;
   begin
@@ -395,6 +403,30 @@ begin
     AutoKey.Caption := 'Auto key';
     AutoKey.OnClick := Monitor;
   end;
+  Bar := Strip(alTop, 38);
+  Bar.Top := 80;
+  Presets := TComboBox.Create(Self);
+  Presets.Parent := Bar;
+  Presets.Style := csDropDownList;
+  Presets.SetBounds(8,8,140,25);
+  for Kind := Low(TMotionPreset) to High(TMotionPreset) do
+    Presets.Items.Add(PresetNames[Kind]);
+  Presets.ItemIndex := 0;
+  SpanLength := TEdit.Create(Self);
+  SpanLength.Parent := Bar;
+  SpanLength.NumbersOnly := True;
+  SpanLength.Text := IntToStr(Max(4,FPS));
+  SpanLength.SetBounds(154,8,58,25);
+  SpanLength.ShowHint := True;
+  SpanLength.Hint := 'Preset length in frames, including both endpoints';
+  Button(Bar,218,142,27,'Apply preset (frames)');
+  PathMode := TCheckBox.Create(Self);
+  PathMode.Name := 'PathMode';
+  PathMode.Parent := Bar;
+  PathMode.SetBounds(386,8,148,24);
+  PathMode.Caption := 'Drag motion path';
+  PathMode.OnClick := RefreshPaint;
+  Button(Bar,540,105,28,'Straighten');
   Footer := Strip(alBottom, 40);
   Status := TLabel.Create(Self);
   Status.Parent := Footer;
@@ -636,6 +668,51 @@ begin
   RefreshPaint(nil);
 end;
 
+function TMotionWindow.PathIndex: Integer;
+var
+  A: TMotionChannel;
+  I: Integer;
+begin
+  Result := -1;
+  if (Selected = nil) or Selected.Hidden then Exit;
+  A := Selected.Channel;
+  I := A.Find(Doc.Frame);
+  if (I < 0) or (I+1 >= A.Count) then Exit;
+  if A[I].Pose.Visible and A[I+1].Pose.Visible and
+    (A[I+1].Frame < Doc.Duration) then Result := I;
+end;
+
+procedure TMotionWindow.InsertPreset;
+var
+  N, Last, I: Integer;
+  A: TMotionChannel;
+  P: TMotionPose;
+begin
+  if (Selected = nil) or not Editable(Doc.Row,1) then Exit;
+  if not TryStrToInt(SpanLength.Text,N) or (N < 4) or (N > MaxMotionFrames - Doc.Frame) then
+  begin
+    Status.Caption := 'Choose at least 4 frames within the timeline limit.';
+    Exit;
+  end;
+  A := Selected.Channel;
+  Last := Doc.Frame + N - 1;
+  I := A.Find(Doc.Frame);
+  if (A.Find(Last) > I) or ((I >= 0) and (A[I].Frame = Doc.Frame) and
+    (A[I].Curved or (A[I].Ease = meCustom))) then
+  begin
+    Status.Caption := 'Preset blocked. Choose a span without existing keys or curves.';
+    Exit;
+  end;
+  P := A.Sample(Doc.Frame);
+  if not P.Visible then P := Selected.Capture;
+  P.Visible := True;
+  SaveStep;
+  ApplyPreset(A,P,TMotionPreset(Presets.ItemIndex),Doc.Frame,Last);
+  Doc.Duration := Max(Doc.Duration,Last+1);
+  KeyArea := Rect(Doc.Frame,Doc.Row,Last+1,Doc.Row+1);
+  RefreshView;
+end;
+
 procedure TMotionWindow.ActionClick(Sender: TObject);
 var
   ID: Integer;
@@ -668,6 +745,19 @@ begin
   end;
   Timer.Enabled := False;
   case ID of
+    27: begin
+      InsertPreset;
+      Exit;
+    end;
+    28: begin
+      Dest := PathIndex;
+      if (Dest < 0) or not Editable(Doc.Row,1) then Exit;
+      if not Selected.Channel[Dest].Curved then Exit;
+      SaveStep;
+      Selected.Channel.SetBend(Selected.Channel[Dest].Frame,0,0);
+      RefreshView;
+      Exit;
+    end;
     23: begin
       if Preview = nil then Preview := TMotionPreview.Create(Self);
       Preview.ShowFrame(Doc.Tracks, Doc.Frame);
@@ -808,6 +898,7 @@ var
   ID: Integer;
 begin
   if Drag or Scrub or Assigned(Pending) then Exit;
+  if SpanLength.Focused or Presets.DroppedDown then Exit;
   if Targets.DroppedDown or Easing.DroppedDown then Exit;
   if (Shift = []) and ((Key = VK_HOME) or (Key = VK_END) or
      (Key = VK_OEM_COMMA) or (Key = VK_OEM_PERIOD)) then
@@ -859,6 +950,108 @@ var
   I, F, X, Y, K, First, Last, R: Integer;
   A: TMotionChannel;
   Title: string;
+
+  procedure DrawRuler;
+  const
+    FlagColor = $8AE2A5;
+  var
+    Names: TArray<string>;
+    J, N, Sep, LeftX, RightX, Limit, TickWidth: Integer;
+    Entry, Marker, Tick: string;
+  begin
+    if Last < First then Exit;
+    // FrameLabels can be edited directly in the inspector. Index only visible
+    // cells per repaint so labels cannot go stale after an in-place change.
+    SetLength(Names, Last - First + 1);
+    if Assigned(Source) then
+      for J := 0 to Source.FrameLabels.Count - 1 do
+      begin
+        Entry := Source.FrameLabels[J];
+        Sep := Pos('=', Entry);
+        if Sep < 2 then Continue;
+        if not TryStrToInt(Trim(Copy(Entry, Sep + 1, MaxInt)), N) then Continue;
+        if (N < First) or (N > Last) then Continue;
+        Marker := Trim(Copy(Entry, 1, Sep - 1));
+        if Marker = '' then Continue;
+        if Names[N-First] = '' then Names[N-First] := Marker
+        else Names[N-First] := Names[N-First] + ', ' + Marker;
+      end;
+    C.Brush.Style := bsClear;
+    C.Font.Color := clWhite;
+    C.TextOut(8, 5, 'TRACKS');
+    // Reserve number widths first. A marker may use only the gap between
+    // adjacent ticks and flags. Its flag remains visible even in a tight gap.
+    TickWidth := C.TextWidth(IntToStr(Last + 1)) + 6;
+    Limit := Grid.Width;
+    for N := Last downto First do
+    begin
+      LeftX := LabelWidth + (N - First) * Cell;
+      RightX := LeftX + 3;
+      if (N = 0) or ((N + 1) mod 5 = 0) then
+      begin
+        Tick := IntToStr(N + 1);
+        C.Font.Color := clWhite;
+        C.TextOut(RightX, 4, Tick);
+        Inc(RightX, C.TextWidth(Tick) + 5);
+        Limit := Min(Limit, LeftX + 5 * Cell);
+      end;
+      Marker := Names[N-First];
+      if Marker <> '' then
+      begin
+        C.Pen.Color := FlagColor;
+        C.Brush.Color := FlagColor;
+        C.Brush.Style := bsSolid;
+        C.Polygon([Point(LeftX+3,RowHeight-7),Point(LeftX+10,RowHeight-7),
+          Point(LeftX+3,RowHeight-2)]);
+        C.Brush.Style := bsClear;
+        C.Font.Color := FlagColor;
+        if (N >= 4) and ((N+1) mod 5 <> 0) then
+          RightX := Max(RightX, LeftX - ((N+1) mod 5) * Cell + TickWidth);
+        if RightX + C.TextWidth(Marker) + 3 <= Limit then C.TextOut(RightX,4,Marker);
+      end;
+      if (N = 0) or ((N+1) mod 5 = 0) or (Marker <> '') then Limit := LeftX;
+    end;
+    C.Brush.Style := bsSolid;
+    C.Font.Color := clWhite;
+  end;
+
+  procedure DrawSpans(Channel: TMotionChannel; TopY: Integer);
+  var
+    J, L, H, MidY, PX, PY, Step: Integer;
+    StartKey, EndKey: TMotionKey;
+  begin
+    J := Max(0, Channel.Find(First));
+    MidY := TopY + RowHeight div 2;
+    while J + 1 < Channel.Count do
+    begin
+      StartKey := Channel[J];
+      if StartKey.Frame > Last then Break;
+      Inc(J);
+      EndKey := Channel[J];
+      if not StartKey.Pose.Visible or not EndKey.Pose.Visible or
+        (StartKey.Ease = meHold) then Continue;
+      L := Max(LabelWidth + 2, LabelWidth + (StartKey.Frame - First) * Cell + Cell div 2 + 6);
+      H := Min(Grid.Width - 3, LabelWidth + (EndKey.Frame - First) * Cell + Cell div 2 - 6);
+      if H - L < 7 then Continue;
+      C.Pen.Color := $48311E;
+      C.MoveTo(L, MidY);
+      if StartKey.Curved then
+      begin
+        C.Pen.Color := $56345C;
+        for Step := 1 to 12 do
+        begin
+          PX := L + Round((H-L) * Step / 12);
+          PY := MidY - Round(Sin(Pi * Step / 12) * 6);
+          C.LineTo(PX, PY);
+        end;
+      end
+      else C.LineTo(H, MidY);
+      C.MoveTo(H-4, MidY-3);
+      C.LineTo(H, MidY);
+      C.LineTo(H-4, MidY+3);
+    end;
+  end;
+
 begin
   C := Grid.Canvas;
   C.Brush.Color := $302922;
@@ -866,10 +1059,7 @@ begin
   C.Font.Color := clWhite;
   First := Scroll.Position;
   Last := Min(Doc.Duration - 1, First + (Grid.Width - LabelWidth) div Cell);
-  C.TextOut(8, 5, 'TRACKS');
-  for F := First to Last do
-    if (F = 0) or ((F + 1) mod 5 = 0) then
-      C.TextOut(LabelWidth + (F - First) * Cell + 2, 5, IntToStr(F + 1));
+  DrawRuler;
   for I := Rows.Position to Min(Doc.Tracks.Count - 1, Rows.Position + Grid.Height div RowHeight) do
   begin
     Y := (I - Rows.Position + 1) * RowHeight;
@@ -904,9 +1094,10 @@ begin
       begin
         C.Pen.Color := $36261F;
         if A[K].Pose.Visible then C.Brush.Color := $36261F else C.Brush.Color := clWhite;
-        C.Ellipse(X+4,Y+9,X+13,Y+18);
+        C.Ellipse(X+Cell div 2-4,Y+9,X+Cell div 2+5,Y+18);
       end;
     end;
+    DrawSpans(A,Y);
   end;
   if (Doc.Frame < First) or (Doc.Frame > Last) then Exit;
   R := LabelWidth + (Doc.Frame - First) * Cell;
@@ -931,7 +1122,10 @@ var
     P: TMotionPose;
     RightEdge, BottomEdge, W, H, CX, CY, Radius: Double;
     Rotates: Boolean;
+    MarginX, MarginY: Double;
   begin
+    MarginX := 0;
+    MarginY := 0;
     FitLeft := 0;
     FitTop := 0;
     RightEdge := 640;
@@ -946,6 +1140,11 @@ var
         K := A[J];
         P := K.Pose;
         if not P.Visible then Continue;
+        if K.Curved then
+        begin
+          MarginX := Max(MarginX,Abs(K.BendX));
+          MarginY := Max(MarginY,Abs(K.BendY));
+        end;
         W := T.Target.Width * P.ScaleX;
         H := T.Target.Height * P.ScaleY;
         // Bound both ends of a rotation tween with circles. This also
@@ -972,8 +1171,38 @@ var
         end;
       end;
     end;
-    FitWidth := RightEdge - FitLeft;
-    FitHeight := BottomEdge - FitTop;
+    FitLeft := FitLeft - MarginX;
+    FitTop := FitTop - MarginY;
+    FitWidth := RightEdge + MarginX - FitLeft;
+    FitHeight := BottomEdge + MarginY - FitTop;
+  end;
+
+  procedure DrawGuide;
+  var
+    J, N, X, Y: Integer;
+    A, B: TMotionKey;
+    U, Offset: Double;
+    Marker: TPoint;
+  begin
+    J := PathIndex;
+    if J < 0 then Exit;
+    A := Selected.Channel[J];
+    B := Selected.Channel[J+1];
+    C.Pen.Color := $B9DE60;
+    Marker := Point(0,0);
+    for N := 0 to 48 do
+    begin
+      U := N / 48;
+      Offset := 4 * U * (1 - U);
+      X := BaseX + Round((A.Pose.X + U * (B.Pose.X - A.Pose.X) +
+        Offset * A.BendX - FitLeft) * Zoom);
+      Y := BaseY + Round((A.Pose.Y + U * (B.Pose.Y - A.Pose.Y) +
+        Offset * A.BendY - FitTop) * Zoom);
+      if N = 0 then C.MoveTo(X,Y) else C.LineTo(X,Y);
+      if N = 24 then Marker := Point(X,Y);
+    end;
+    C.Brush.Color := C.Pen.Color;
+    C.Ellipse(Marker.X-5,Marker.Y-5,Marker.X+6,Marker.Y+6);
   end;
 
   procedure Outline(Index, Frame: Integer; Color: TColor);
@@ -1055,6 +1284,7 @@ begin
   for I := 0 to Doc.Tracks.Count - 1 do
     if I <> Doc.Row then Outline(I,Doc.Frame,$DBD5CA);
   if Selected <> nil then Outline(Doc.Row,Doc.Frame,$64C9FF);
+  if PathMode.Checked then DrawGuide;
 end;
 
 procedure TMotionWindow.Down(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
@@ -1112,6 +1342,16 @@ begin
   else if (Selected <> nil) and (Selected.Target <> nil) and (Zoom > 0) then
   begin
     if Selected.Hidden or not Editable(Doc.Row, 1) then Exit;
+    if PathMode.Checked then
+    begin
+      R := PathIndex;
+      if R < 0 then
+      begin
+        Status.Caption := 'Select a span between two visible keys.';
+        Exit;
+      end;
+      PathKey := Selected.Channel[R];
+    end;
     StartPose := Selected.Channel.Sample(Doc.Frame);
     if not StartPose.Visible then Exit;
     Origin := Point(X,Y);
@@ -1167,10 +1407,20 @@ begin
       SaveStep;
       SavedDrag := True;
     end;
-    P := StartPose;
-    P.X := P.X + (X - Origin.X) / Zoom;
-    P.Y := P.Y + (Y - Origin.Y) / Zoom;
-    Selected.Channel.Put(Doc.Frame, P, CurrentEase);
+    if PathMode.Checked then
+    begin
+      if PathKey.Ease = meHold then
+        Selected.Channel.Put(PathKey.Frame,PathKey.Pose,meLinear);
+      Selected.Channel.SetBend(PathKey.Frame,PathKey.BendX+(X-Origin.X)/Zoom,
+        PathKey.BendY+(Y-Origin.Y)/Zoom);
+    end
+    else
+    begin
+      P := StartPose;
+      P.X := P.X + (X - Origin.X) / Zoom;
+      P.Y := P.Y + (Y - Origin.Y) / Zoom;
+      Selected.Channel.Put(Doc.Frame, P, CurrentEase);
+    end;
   end
   else Exit;
   RefreshView;
