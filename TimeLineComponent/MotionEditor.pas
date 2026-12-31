@@ -29,6 +29,11 @@ const
 type
   TPreviewAccess = class(TMotionTarget);
 
+  TLinkItem = class(TMenuItem)
+  public
+    LineName, KeyName: string;
+  end;
+
   TEditState = class
     Tracks: TMotionTracks;
     Duration, Row, Frame: Integer;
@@ -63,6 +68,8 @@ type
     Limited: Boolean;
     RangeDrag: Integer;
     FrameMenu: TPopupMenu;
+    LinkMenu: TMenuItem;
+
     Folded: TStringList;
     RowMap: TArray<Integer>;
     MapDirty: Boolean;
@@ -92,6 +99,8 @@ type
     function TrackAt(Y: Integer): Integer;
     procedure BuildRows;
     procedure FolderAction(ID: Integer);
+    procedure PopulateLinks(Sender: TObject);
+    procedure LinkTrack(Sender: TObject);
     procedure ClipAction(ID: Integer);
     procedure SingleCell;
     procedure EditKeys(ID: Integer);
@@ -182,6 +191,8 @@ begin
         W.WriteString(IntToHex(NativeUInt(T.Target),SizeOf(Pointer)*2));
         W.WriteString(T.TrackName);
         W.WriteString(T.Folder);
+        W.WriteString(IntToHex(NativeUInt(T.SourceTimeline),SizeOf(Pointer)*2));
+        W.WriteString(T.SourceTrackName);
         W.WriteBoolean(T.Hidden);
         W.WriteBoolean(T.Locked);
         T.Channel.WriteKeys(W);
@@ -298,7 +309,7 @@ var
   P: TMotionPose;
 begin
   if not Showing or not AutoKey.Checked or Timer.Enabled or Drag or Scrub or
-    Assigned(Pending) or (Selected = nil) or Selected.Locked or Selected.Hidden or
+    Assigned(Pending) or (Selected = nil) or Selected.Locked or Assigned(Selected.SourceTimeline) or Selected.Hidden or
     (Selected.Target = nil) then
   begin
     LastTarget := nil;
@@ -530,6 +541,12 @@ begin
   Command('-',0);
   Command('Save animation clip...',40);
   Command('Insert from library...',41);
+  LinkMenu := TMenuItem.Create(FrameMenu);
+  LinkMenu.Caption := 'Link motion from';
+  FrameMenu.Items.Add(LinkMenu);
+  FrameMenu.OnPopup := PopulateLinks;
+  Command('Make independent (copy linked keys)',47);
+  Command('Unlink (restore local keys)',48);
   Command('-',0);
   Command('Assign selection to folder...',42);
   Command('Collapse / expand folder',43);
@@ -563,8 +580,8 @@ var
 begin
   Result := meHold;
   if Selected = nil then Exit;
-  I := Selected.Channel.Find(Doc.Frame);
-  if I >= 0 then Result := Selected.Channel[I].Ease;
+  I := Selected.EffectiveChannel.Find(Doc.Frame);
+  if I >= 0 then Result := Selected.EffectiveChannel[I].Ease;
 end;
 
 function TMotionWindow.Channels(First, N: Integer): TMotionChannels;
@@ -574,7 +591,7 @@ begin
   Result := nil;
   if (First < 0) or (First + N > Doc.Tracks.Count) then Exit;
   SetLength(Result, N);
-  for I := 0 to N - 1 do Result[I] := Doc.Tracks[First + I].Channel;
+  for I := 0 to N - 1 do Result[I] := Doc.Tracks[First + I].EffectiveChannel;
 end;
 
 function TMotionWindow.TrackAt(Y: Integer): Integer;
@@ -655,6 +672,65 @@ begin
   RefreshView;
 end;
 
+procedure TMotionWindow.PopulateLinks(Sender: TObject);
+var
+  I, J: Integer;
+  L: TMotionTimeline;
+  Item: TLinkItem;
+  T: TMotionTrack;
+begin
+  LinkMenu.Clear;
+  LinkMenu.Enabled := False;
+  if (Selected = nil) or Selected.Locked or (Source = nil) or (Source.Owner = nil) then Exit;
+  for I := 0 to Source.Owner.ComponentCount - 1 do
+    if Source.Owner.Components[I] is TMotionTimeline then
+    begin
+      L := TMotionTimeline(Source.Owner.Components[I]);
+      if (L = Source) or (L.Name = '') then Continue;
+      for J := 0 to L.Tracks.Count - 1 do
+      begin
+        T := L.Tracks[J];
+        if (Trim(T.TrackName) = '') or (T.Channel.Count = 0) or Assigned(T.SourceTimeline) then Continue;
+        Item := TLinkItem.Create(LinkMenu);
+        Item.LineName := L.Name;
+        Item.KeyName := Trim(T.TrackName);
+        Item.Caption := L.Name + ' / ' + StringReplace(Item.KeyName,'&','&&',[rfReplaceAll]);
+        Item.OnClick := LinkTrack;
+        LinkMenu.Add(Item);
+      end;
+    end;
+  LinkMenu.Enabled := LinkMenu.Count > 0;
+end;
+
+procedure TMotionWindow.LinkTrack(Sender: TObject);
+var
+  Item: TLinkItem;
+  C: TComponent;
+  Probe: TMotionTrack;
+begin
+  Timer.Enabled := False;
+  if (Selected = nil) or Selected.Locked or (Source = nil) or (Source.Owner = nil) then Exit;
+  Item := TLinkItem(Sender);
+  C := Source.Owner.FindComponent(Item.LineName);
+  if not (C is TMotionTimeline) or (C = Source) then Exit;
+  Probe := TMotionTrack.Create(nil);
+  try
+    Probe.SourceTimeline := TMotionTimeline(C);
+    Probe.SourceTrackName := Item.KeyName;
+    if Probe.EffectiveChannel = Probe.Channel then
+    begin
+      Status.Caption := 'Choose a unique source track name with keys.';
+      Exit;
+    end;
+    SaveStep;
+    Selected.SourceTimeline := Probe.SourceTimeline;
+    Selected.SourceTrackName := Item.KeyName;
+  finally
+    Probe.Free;
+  end;
+  RefreshView;
+end;
+
 procedure TMotionWindow.ClipAction(ID: Integer);
 var
   Name: string;
@@ -680,7 +756,7 @@ begin
         Last := Doc.Duration - 1;
       end;
       if not NewMotionClip(Name) then Exit;
-      SaveMotionClip(Name,Selected.Channel,First,Last);
+      SaveMotionClip(Name,Selected.EffectiveChannel,First,Last);
       Status.Caption := 'Saved ' + ExtractFileName(Name);
       Exit;
     end;
@@ -738,7 +814,12 @@ begin
     Exit;
   end;
   for I := First to First + N - 1 do
-    if Doc.Tracks[I].Locked then
+    if Assigned(Doc.Tracks[I].SourceTimeline) then
+    begin
+      Status.Caption := 'Make the linked track independent before editing.';
+      Exit;
+    end
+    else if Doc.Tracks[I].Locked then
     begin
       Status.Caption := 'Unlock the track before editing.';
       Exit;
@@ -880,7 +961,7 @@ begin
   if Solo.Checked then Row := Doc.Row;
   Depth := 0;
   if Onion.Checked then Depth := 2;
-  Preview.ShowFrame(Doc.Tracks, Doc.Frame, Row, Depth, Doc.Duration);
+  Preview.ShowFrame(Doc.Tracks, Doc.Frame, Row, Depth, Doc.Duration, Source);
 end;
 
 procedure TMotionWindow.RefreshView;
@@ -907,7 +988,7 @@ begin
   end;
   if (N < Rows.Position) or (N >= Rows.Position + Grid.Height div RowHeight - 1) then
     Rows.Position := N;
-  Easing.Enabled := (Selected <> nil) and not Selected.Locked and (Selected.Channel.Find(Doc.Frame) >= 0);
+  Easing.Enabled := (Selected <> nil) and not Selected.Locked and (Selected.SourceTimeline = nil) and (Selected.Channel.Find(Doc.Frame) >= 0);
   Easing.ItemIndex := Ord(CurrentEase);
   Status.Caption := Format('Frame %d / %d     %d fps     %.2f s     Shift+drag selects keys',
     [Doc.Frame + 1, Doc.Duration, FPS, Doc.Frame / FPS]);
@@ -928,7 +1009,7 @@ var
 begin
   Result := -1;
   if (Selected = nil) or Selected.Hidden then Exit;
-  A := Selected.Channel;
+  A := Selected.EffectiveChannel;
   I := A.Find(Doc.Frame);
   if (I < 0) or (I+1 >= A.Count) then Exit;
   if A[I].Pose.Visible and A[I+1].Pose.Visible and
@@ -1004,6 +1085,17 @@ begin
   end;
   Timer.Enabled := False;
   case ID of
+    47,48: begin
+      T := Selected;
+      if (T = nil) or T.Locked or (T.SourceTimeline = nil) then Exit;
+      SaveStep;
+      if (ID = 47) and (T.EffectiveChannel <> T.Channel) then
+        T.Channel.Assign(T.EffectiveChannel);
+      T.SourceTimeline := nil;
+      T.SourceTrackName := '';
+      RefreshView;
+      Exit;
+    end;
     40,41: begin
       ClipAction(ID);
       Exit;
@@ -1357,6 +1449,10 @@ begin
     C.Brush.Color := $403831;
     if I = Doc.Row then C.Brush.Color := $946031;
     Title := Doc.Tracks[I].DisplayName;
+    if Assigned(Doc.Tracks[I].SourceTimeline) then
+      if Doc.Tracks[I].EffectiveChannel = Doc.Tracks[I].Channel then
+        Title := '[missing] ' + Title
+      else Title := '[link] ' + Title;
     if Doc.Tracks[I].Folder <> '' then
     begin
       Title := Doc.Tracks[I].Folder + ' / ' + Title;
@@ -1365,7 +1461,7 @@ begin
     if Doc.Tracks[I].Hidden then Title := '[off] ' + Title;
     if Doc.Tracks[I].Locked then Title := '[lock] ' + Title;
     C.TextRect(Rect(0,Y,LabelWidth-1,Y+RowHeight-1), 8, Y+5, Title);
-    A := Doc.Tracks[I].Channel;
+    A := Doc.Tracks[I].EffectiveChannel;
     K := A.Find(First);
     for F := First to Last do
     begin
@@ -1440,7 +1536,7 @@ var
     begin
       T := Doc.Tracks[Row];
       if T.Hidden or (T.Target = nil) then Continue;
-      A := T.Channel;
+      A := T.EffectiveChannel;
       for J := 0 to A.Count - 1 do
       begin
         K := A[J];
@@ -1492,8 +1588,8 @@ var
   begin
     J := PathIndex;
     if J < 0 then Exit;
-    A := Selected.Channel[J];
-    B := Selected.Channel[J+1];
+    A := Selected.EffectiveChannel[J];
+    B := Selected.EffectiveChannel[J+1];
     C.Pen.Color := $B9DE60;
     Marker := Point(0,0);
     for N := 0 to 48 do
@@ -1535,7 +1631,7 @@ var
     if Doc.Tracks[Index].Hidden or (Solo.Checked and (Index <> Doc.Row)) then Exit;
     Target := Doc.Tracks[Index].Target;
     if Target = nil then Exit;
-    P := Doc.Tracks[Index].Channel.Sample(Frame);
+    P := Doc.Tracks[Index].EffectiveChannel.Sample(Frame);
     if not P.Visible then Exit;
     W := Target.Width * P.ScaleX;
     H := Target.Height * P.ScaleY;
@@ -1658,7 +1754,7 @@ begin
       if not KeyArea.Contains(Point(F,R)) then KeyArea := Rect(F,R,F+1,R+1);
       Doc.Row := R;
       Doc.Frame := F;
-      if Selected.Channel.HasKey(F) then
+      if (Selected.SourceTimeline = nil) and Selected.Channel.HasKey(F) then
       begin
         if not Editable(KeyArea.Top, KeyArea.Height) then
         begin

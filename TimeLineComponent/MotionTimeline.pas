@@ -15,9 +15,12 @@ type
   private
     FChannel: TMotionChannel;
     FTarget: TControl;
+    FSourceTimeline: TMotionTimeline;
+    FSourceTrackName: string;
     FTrackName, FFolder: string;
     FLocked, FHidden: Boolean;
     procedure SetTarget(Value: TControl);
+    procedure SetSourceTimeline(Value: TMotionTimeline);
   protected
     procedure DefineProperties(Filer: TFiler); override;
     function GetDisplayName: string; override;
@@ -26,9 +29,12 @@ type
     destructor Destroy; override;
     procedure Assign(Source: TPersistent); override;
     function Capture: TMotionPose;
+    function EffectiveChannel: TMotionChannel;
     procedure Apply(Frame: Integer);
     property Channel: TMotionChannel read FChannel;
   published
+    property SourceTimeline: TMotionTimeline read FSourceTimeline write SetSourceTimeline;
+    property SourceTrackName: string read FSourceTrackName write FSourceTrackName;
     property Target: TControl read FTarget write SetTarget;
     property Folder: string read FFolder write FFolder;
     property TrackName: string read FTrackName write FTrackName;
@@ -48,6 +54,7 @@ type
   TMotionTimeline = class(TComponent)
   private
     FChildren: TList<TMotionTimeline>;
+    FSourceUsers: TList<TMotionTrack>;
     FParentTimeline: TMotionTimeline;
     FParentStart, FFixedFrame: Integer;
     FChildMode: TMotionChildMode;
@@ -78,6 +85,9 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    function ChildCount: Integer;
+    function ChildAt(Index: Integer): TMotionTimeline;
+    function MapParentFrame(Frame: Integer): Integer;
     procedure Seek(Frame: Integer);
     function TryGetLabelFrame(const AName: string; out Frame: Integer): Boolean;
     procedure GotoAndPlay(Frame: Integer); overload;
@@ -116,6 +126,7 @@ end;
 
 destructor TMotionTrack.Destroy;
 begin
+  if Assigned(FSourceTimeline) then FSourceTimeline.FSourceUsers.Remove(Self);
   FChannel.Free;
   inherited;
 end;
@@ -130,6 +141,9 @@ procedure TMotionTrack.Assign(Source: TPersistent);
 begin
   if Source is TMotionTrack then
   begin
+    if Source = Self then Exit;
+    SourceTimeline := TMotionTrack(Source).SourceTimeline;
+    SourceTrackName := TMotionTrack(Source).SourceTrackName;
     Folder := TMotionTrack(Source).Folder;
     TrackName := TMotionTrack(Source).TrackName;
     Locked := TMotionTrack(Source).Locked;
@@ -159,6 +173,45 @@ begin
   Changed(False);
 end;
 
+procedure TMotionTrack.SetSourceTimeline(Value: TMotionTimeline);
+begin
+  if Value = FSourceTimeline then Exit;
+  // Collection items cannot receive TComponent.Notification. Track reverse
+  // references explicitly, including temporary copies kept in undo history.
+  if Assigned(Value) then
+  begin
+    if csDestroying in Value.ComponentState then
+      raise EArgumentException.Create('Source timeline is being destroyed');
+    Value.FSourceUsers.Add(Self);
+  end;
+  if Assigned(FSourceTimeline) then FSourceTimeline.FSourceUsers.Remove(Self);
+  FSourceTimeline := Value;
+  Changed(False);
+end;
+
+function TMotionTrack.EffectiveChannel: TMotionChannel;
+var
+  I: Integer;
+  Key: string;
+  Item, Match: TMotionTrack;
+begin
+  Result := FChannel;
+  if FSourceTimeline = nil then Exit;
+  Key := Trim(FSourceTrackName);
+  if Key = '' then Exit;
+  Match := nil;
+  for I := 0 to FSourceTimeline.Tracks.Count - 1 do
+  begin
+    Item := FSourceTimeline.Tracks[I];
+    if not SameText(Trim(Item.TrackName), Key) then Continue;
+    if Assigned(Match) then Exit;
+    Match := Item;
+  end;
+  // Use the source's own keys directly. Links never recurse or take ownership.
+  if Assigned(Match) and (Match <> Self) and (Match.Channel.Count > 0) then
+    Result := Match.Channel;
+end;
+
 function TMotionTrack.Capture: TMotionPose;
 begin
   Result := TMotionPose.AtXY(0, 0);
@@ -175,15 +228,18 @@ end;
 procedure TMotionTrack.Apply(Frame: Integer);
 var
   P: TMotionPose;
+  Samples: TMotionChannel;
 begin
-  if (FTarget = nil) or (Channel.Count = 0) then Exit;
+  if FTarget = nil then Exit;
+  Samples := EffectiveChannel;
+  if Samples.Count = 0 then Exit;
   // Muting leaves the authored poses intact. Locked only affects editing.
   if FHidden then
   begin
     if FTarget.Visible then FTarget.Visible := False;
     Exit;
   end;
-  P := Channel.Sample(Frame);
+  P := Samples.Sample(Frame);
   if P.Visible then
   begin
     if FTarget.Position.X <> P.X then FTarget.Position.X := P.X;
@@ -222,6 +278,7 @@ constructor TMotionTimeline.Create(AOwner: TComponent);
 begin
   inherited;
   FChildren := TList<TMotionTimeline>.Create;
+  FSourceUsers := TList<TMotionTrack>.Create;
   FTracks := TMotionTracks.Create(Self);
   FFrameLabels := TStringList.Create;
   FLength := 120;
@@ -233,6 +290,8 @@ begin
 end;
 
 destructor TMotionTimeline.Destroy;
+var
+  UserTrack: TMotionTrack;
 begin
   FreeAndNil(FTimer);
   // Edges are non-owning. Break both directions before base-class destruction,
@@ -247,6 +306,11 @@ begin
       FChildren.Delete(FChildren.Count - 1);
     end;
     FreeAndNil(FChildren);
+  end;
+  if Assigned(FSourceUsers) then
+  begin
+    for UserTrack in FSourceUsers do UserTrack.FSourceTimeline := nil;
+    FreeAndNil(FSourceUsers);
   end;
   FreeAndNil(FFrameLabels);
   FreeAndNil(FTracks);
@@ -313,25 +377,33 @@ begin
   FollowParent(False);
 end;
 
+function TMotionTimeline.ChildCount: Integer;
+begin
+  Result := FChildren.Count;
+end;
+
+function TMotionTimeline.ChildAt(Index: Integer): TMotionTimeline;
+begin
+  Result := FChildren[Index];
+end;
+
+function TMotionTimeline.MapParentFrame(Frame: Integer): Integer;
+begin
+  if Frame < FParentStart then Exit(0);
+  Result := Frame - FParentStart;
+  case FChildMode of
+    mcLoop: Result := Result mod FLength;
+    mcFixed: Result := FFixedFrame;
+  end;
+  if Result >= FLength then Result := FLength - 1;
+end;
+
 procedure TMotionTimeline.FollowParent(Notify: Boolean);
-var
-  Local: Integer;
 begin
   if (FParentTimeline = nil) or
      ((ComponentState * [csLoading, csDestroying, csDesigning]) <> []) or
      ((FParentTimeline.ComponentState * [csLoading, csDestroying, csDesigning]) <> []) then Exit;
-  Local := FParentTimeline.CurrentFrame - FParentStart;
-  if Local < 0 then Local := 0
-  else
-    case FChildMode of
-      mcLoop: Local := Local mod FLength;
-      mcOnce: if Local >= FLength then Local := FLength - 1;
-      mcFixed: begin
-        Local := FFixedFrame;
-        if Local >= FLength then Local := FLength - 1;
-      end;
-    end;
-  ApplyFrame(Local, Notify);
+  ApplyFrame(MapParentFrame(FParentTimeline.CurrentFrame), Notify);
 end;
 
 procedure TMotionTimeline.ApplyFrame(Frame: Integer; Notify: Boolean);

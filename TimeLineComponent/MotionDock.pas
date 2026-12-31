@@ -11,7 +11,7 @@ function AllowMotionModal(Line: TMotionTimeline): Boolean;
 implementation
 
 uses
-  System.Classes, System.SysUtils, System.UITypes, Vcl.Controls, Vcl.Forms, Vcl.Dialogs,
+  System.Classes, System.SysUtils, System.UITypes, Vcl.Controls, Vcl.StdCtrls, Vcl.Forms, Vcl.Dialogs,
   DockForm, DeskUtil, DockableBaseTimeLineForm, MotionEditor;
 
 const
@@ -23,10 +23,13 @@ type
   TMotionDockForm = class(TDockableBaseTimeLineForm)
   private
     FHost: TScrollBox;
+    FNavigator: TComboBox;
     FPanel: TForm;
     FLine: TMotionTimeline;
     FDesigner: IDesigner;
     FWatched: TList;
+    procedure FillNavigator(Sender: TObject);
+    procedure Navigate(Sender: TObject);
     procedure Watch(C: TComponent);
     procedure Applied(Sender: TObject);
     procedure FitPanel(Sender: TObject);
@@ -67,6 +70,12 @@ begin
   ClientWidth := 1020;
   ClientHeight := 630;
   FWatched := TList.Create;
+  FNavigator := TComboBox.Create(Self);
+  FNavigator.Parent := Self;
+  FNavigator.Style := csDropDownList;
+  FNavigator.Align := alTop;
+  FNavigator.OnDropDown := FillNavigator;
+  FNavigator.OnChange := Navigate;
   FHost := TScrollBox.Create(Self);
   FHost.Parent := Self;
   FHost.Align := alClient;
@@ -152,6 +161,49 @@ begin
   FPanel.Height := FHost.ClientHeight;
 end;
 
+procedure TMotionDockForm.FillNavigator(Sender: TObject);
+var
+  I: Integer;
+  L: TMotionTimeline;
+  procedure AddLine(const Prefix: string; Line: TMotionTimeline);
+  begin
+    if Assigned(Line) and (Line.Owner = FLine.Owner) and (Line.Name <> '') then
+      FNavigator.Items.Add(Prefix + Line.Name);
+  end;
+begin
+  FNavigator.Items.BeginUpdate;
+  try
+    FNavigator.Clear;
+    if FLine = nil then Exit;
+    AddLine('Editing    ', FLine);
+    AddLine('Parent    ', FLine.ParentTimeline);
+    for I := 0 to FLine.ChildCount - 1 do
+    begin
+      L := FLine.ChildAt(I);
+      AddLine(Format('Child at frame %d    ', [L.ParentStart+1]), L);
+    end;
+    FNavigator.ItemIndex := 0;
+  finally
+    FNavigator.Items.EndUpdate;
+  end;
+end;
+
+procedure TMotionDockForm.Navigate(Sender: TObject);
+var
+  C: TComponent;
+  S: string;
+  Designer: IDesigner;
+begin
+  if (FLine = nil) or (FLine.Owner = nil) or (FNavigator.ItemIndex < 1) then Exit;
+  S := FNavigator.Text;
+  FNavigator.ItemIndex := 0;
+  C := FLine.Owner.FindComponent(Copy(S,LastDelimiter(' ',S)+1,MaxInt));
+  if not (C is TMotionTimeline) then Exit;
+  if (C <> FLine.ParentTimeline) and (TMotionTimeline(C).ParentTimeline <> FLine) then Exit;
+  Designer := FDesigner;
+  Attach(TMotionTimeline(C),Designer);
+end;
+
 procedure TMotionDockForm.Attach(Line: TMotionTimeline; const Designer: IDesigner);
 begin
   if (Line = FLine) and (Designer = FDesigner) then Exit;
@@ -160,6 +212,7 @@ begin
   try
     FLine := Line;
     FDesigner := Designer;
+    FillNavigator(nil);
     Watch(Line);
     Watch(Line.Owner);
     // The panel detaches deleted controls from its draft and undo history.

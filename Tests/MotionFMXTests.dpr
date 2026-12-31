@@ -101,18 +101,27 @@ begin
     Check(not Child.Playing, 'child clock must remain stopped');
     Leaf.ParentTimeline := Child;
     Leaf.ParentStart := 1;
+    Check((Root.ChildCount = 1) and (Root.ChildAt(0) = Child), 'direct child');
+    Check((Child.ChildCount = 1) and (Child.ChildAt(0) = Leaf), 'grandchild');
+    Check(Leaf.ChildCount = 0, 'leaf has no children');
     Root.Seek(9);
     Check(Child.CurrentFrame = 0, 'pre-roll');
+    Check(Leaf.MapParentFrame(Child.MapParentFrame(16)) = 1, 'nested preview frame');
+    Check((Root.CurrentFrame = 9) and (Child.CurrentFrame = 0) and
+      (Leaf.CurrentFrame = 0), 'preview mapping moved playheads');
     Root.Seek(16);
     Check((Child.CurrentFrame = 2) and (Leaf.CurrentFrame = 1), 'recursive loop');
     Child.ChildMode := mcOnce;
     Check(Child.CurrentFrame = 3, 'once holds last pose');
+    Check(Child.MapParentFrame(16) = 3, 'once preview frame');
     Child.FixedFrame := 2;
     Child.ChildMode := mcFixed;
     Root.Seek(10);
     Check(Child.CurrentFrame = 2, 'fixed pose');
     Child.FrameCount := 2;
     Check(Child.CurrentFrame = 1, 'fixed clamp');
+    Check((Child.MapParentFrame(9) = 0) and (Child.MapParentFrame(10) = 1),
+      'fixed preview start boundary');
     Check(Probe.Calls = 0, 'seek and configuration are silent');
     try
       Root.ParentTimeline := Leaf;
@@ -121,7 +130,10 @@ begin
       on EArgumentException do ;
     end;
     Check(Root.ParentTimeline = nil, 'cycle rejection preserved tree');
+    Leaf.ParentTimeline := Root;
+    Check((Root.ChildCount = 2) and (Child.ChildCount = 0), 'reparent child');
     FreeAndNil(Leaf);
+    Check((Root.ChildCount = 1) and (Root.ChildAt(0) = Child), 'remove freed child');
     Root.Seek(0);
     Check(Child.CurrentFrame = 0, 'reverse to pre-roll');
     FreeAndNil(Root);
@@ -133,6 +145,69 @@ begin
     Child.Free;
     Root.Free;
     Probe.Free;
+  end;
+end;
+
+procedure CheckLinkedTracks;
+var
+  Source, Player: TMotionTimeline;
+  Master, InstanceTrack, Duplicate: TMotionTrack;
+  Shape: TCircle;
+  Draft: TMotionTracks;
+begin
+  Source := TMotionTimeline.Create(nil);
+  Player := TMotionTimeline.Create(nil);
+  Shape := TCircle.Create(nil);
+  Draft := TMotionTracks.Create(nil);
+  try
+    Master := TMotionTrack(Source.Tracks.Add);
+    Master.TrackName := 'Jump';
+    Master.Channel.Put(0, TMotionPose.AtXY(10, 20), meHold);
+    Master.Channel.Put(5, TMotionPose.AtXY(30, 40), meHold);
+    InstanceTrack := Player.Tracks.Bind(Shape);
+    InstanceTrack.Channel.Put(0, TMotionPose.AtXY(7, 8), meHold);
+    InstanceTrack.SourceTimeline := Source;
+    InstanceTrack.SourceTrackName := 'Jump';
+    Check(InstanceTrack.EffectiveChannel = Master.Channel, 'resolve linked track');
+    Draft.Assign(Player.Tracks);
+    Check((Draft[0].SourceTimeline = Source) and (Draft[0].SourceTrackName = 'Jump'),
+      'editor copy lost link');
+    Player.Seek(5);
+    Check((Shape.Position.X = 30) and (Shape.Position.Y = 40) and
+      (Source.CurrentFrame = 0), 'instance must sample on its own clock');
+    Master.Channel.Put(5, TMotionPose.AtXY(50, 60), meHold);
+    Player.Seek(5);
+    Check(Shape.Position.X = 50, 'source edit did not propagate');
+    Check(InstanceTrack.Channel.Sample(5).X = 7, 'source edit changed local keys');
+    InstanceTrack.TrackName := 'Landing';
+    Master.SourceTrackName := 'Landing';
+    Master.SourceTimeline := Player;
+    Check((Master.EffectiveChannel = InstanceTrack.Channel) and
+      (InstanceTrack.EffectiveChannel = Master.Channel), 'links must resolve one hop');
+    Master.SourceTimeline := nil;
+
+    Duplicate := TMotionTrack(Source.Tracks.Add);
+    Duplicate.TrackName := ' JUMP ';
+    Check(InstanceTrack.EffectiveChannel = InstanceTrack.Channel, 'ambiguous link');
+    Player.Seek(5);
+    Check(Shape.Position.X = 7, 'ambiguous link must play local keys');
+    Duplicate.Free;
+    Master.TrackName := 'Renamed';
+    Check(InstanceTrack.EffectiveChannel = InstanceTrack.Channel, 'missing link');
+    Master.TrackName := 'Jump';
+    Check(InstanceTrack.EffectiveChannel = Master.Channel, 'restore link after rename');
+    Master.Free;
+    Check(InstanceTrack.EffectiveChannel = InstanceTrack.Channel, 'removed source track');
+    FreeAndNil(Source);
+    Check(InstanceTrack.SourceTimeline = nil, 'source free notification');
+    Check(Draft[0].SourceTimeline = nil, 'source cleanup in detached draft');
+    Player.Seek(5);
+    Check(Shape.Position.X = 7, 'removed source must play local keys');
+  finally
+    Draft.Free;
+    Player.Free;
+    Shape.Free;
+    Source.Free;
   end;
 end;
 
@@ -201,6 +276,7 @@ begin
     Application.Initialize;
     CheckLabels;
     CheckNested;
+    CheckLinkedTracks;
     Run;
     Writeln('PASS MotionFMXTests');
   except

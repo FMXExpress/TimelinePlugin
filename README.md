@@ -129,8 +129,34 @@ raises EArgumentException. Bind separate controls to avoid conflicting writes.
 
 Only the root runs a clock. Seeking the root evaluates descendants without
 firing OnFrame. A child's Playing reports its own timer state, so it stays
-False while parent-driven. The editor previews one timeline at a time.
-Run the application to see the full hierarchy.
+False while parent-driven. Open **FMX preview** on the parent to see its draft
+alongside all descendants. Onion skins follow each child's loop, hold and start
+settings. Solo isolates a row from the open timeline. The inline editing stage
+continues to show only the open timeline.
+
+Use the selector at the top of the IDE dock to open a parent or direct child
+on the same form. Apply edits before switching. If a draft is dirty, switching
+offers to discard it or cancel navigation.
+
+## Linked track motion
+
+Give a track a unique name with **Rename** and apply its keys. In another
+timeline on the same form, right-click a destination track and choose
+**Link motion from**. The source needs an explicit track name and at least
+one key. The receiving track keeps its own control, clock and original keys.
+It samples the source's absolute poses at the receiving frame. Changes to
+the source appear on the next evaluation. Links use one level of local keys.
+
+Linked keys are read-only. **Make independent** copies the current source keys
+over the local keys. **Unlink** restores the original local keys. Both actions
+support Undo. If the name becomes ambiguous, changes or loses its keys, the
+track displays **[missing]** and falls back to its local keys. Removing the
+source timeline clears the reference. The published properties are
+SourceTimeline and SourceTrackName.
+
+In the harness, open **FMX preview** to see the smaller circle on the child
+timeline. Choose **Link motion from** and **Orbit / Glide** on the ball to
+try the same motion on the parent's clock.
 
 ## Motion paths and animation presets
 

@@ -7,28 +7,35 @@ uses
 
 type
   TMotionPreview = class(TComponent)
+  private type
+    TFrameSamples = array[-2..2] of Integer;
+    TPreviewRow = record
+      Track: TMotionTrack;
+      Frames: TFrameSamples;
+    end;
   private
     FWindow: TForm;
     FTargets: TArray<NativeUInt>;
     FVisuals: TArray<TControl>;
     FRadius: Integer;
     function GetVisible: Boolean;
-    function NeedsRebuild(Tracks: TMotionTracks): Boolean;
-    procedure Rebuild(Tracks: TMotionTracks);
+    function NeedsRebuild(const Rows: TArray<TPreviewRow>): Boolean;
+    procedure Rebuild(const Rows: TArray<TPreviewRow>);
     function CreateVisual(Source: TControl): TControl;
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
   public
     destructor Destroy; override;
     procedure ShowFrame(Tracks: TMotionTracks; Frame: Integer;
-      SoloRow: Integer = -1; Ghosts: Integer = 0; Duration: Integer = 1000000);
+      SoloRow: Integer = -1; Ghosts: Integer = 0; Duration: Integer = 1000000;
+      Root: TMotionTimeline = nil);
     property Visible: Boolean read GetVisible;
   end;
 
 implementation
 
 uses
-  System.SysUtils, FMX.Graphics, FMX.Objects, FMX.StdCtrls, MotionCore;
+  System.SysUtils, System.Generics.Collections, FMX.Graphics, FMX.Objects, FMX.StdCtrls, MotionCore;
 
 type
   TPreviewAccess = class(TControl);
@@ -56,14 +63,14 @@ begin
   Result := Assigned(FWindow) and FWindow.Visible;
 end;
 
-function TMotionPreview.NeedsRebuild(Tracks: TMotionTracks): Boolean;
+function TMotionPreview.NeedsRebuild(const Rows: TArray<TPreviewRow>): Boolean;
 var
   I: Integer;
 begin
   Result := True;
-  if Length(FTargets) <> Tracks.Count then Exit;
-  for I := 0 to Tracks.Count - 1 do
-    if FTargets[I] <> NativeUInt(Tracks[I].Target) then Exit;
+  if Length(FTargets) <> Length(Rows) then Exit;
+  for I := 0 to Length(Rows) - 1 do
+    if FTargets[I] <> NativeUInt(Rows[I].Track.Target) then Exit;
   Result := False;
 end;
 
@@ -134,7 +141,7 @@ begin
   TPreviewAccess(Result).RotationCenter.Assign(TPreviewAccess(Source).RotationCenter);
 end;
 
-procedure TMotionPreview.Rebuild(Tracks: TMotionTracks);
+procedure TMotionPreview.Rebuild(const Rows: TArray<TPreviewRow>);
 var
   I, Slot, Stride: Integer;
   Source: TControl;
@@ -143,12 +150,12 @@ begin
   for I := 0 to High(FVisuals) do FVisuals[I].Free;
   FVisuals := nil;
   Stride := FRadius * 2 + 1;
-  SetLength(FVisuals, Tracks.Count * Stride);
-  SetLength(FTargets, Tracks.Count);
+  SetLength(FVisuals, Length(Rows) * Stride);
+  SetLength(FTargets, Length(Rows));
   try
-    for I := 0 to Tracks.Count - 1 do
+    for I := 0 to Length(Rows) - 1 do
     begin
-      Source := Tracks[I].Target;
+      Source := Rows[I].Track.Target;
       if Source = nil then Continue;
       // Layer each track's ghosts below its own current pose so an opaque
       // background on a lower track cannot cover the moving object's trail.
@@ -167,7 +174,7 @@ begin
 end;
 
 procedure TMotionPreview.ShowFrame(Tracks: TMotionTracks; Frame: Integer;
-  SoloRow, Ghosts, Duration: Integer);
+  SoloRow, Ghosts, Duration: Integer; Root: TMotionTimeline);
 const
   Fade: array[0..2] of Single = (1.0, 0.35, 0.16);
 var
@@ -175,6 +182,53 @@ var
   Current, P, Nearer: TMotionPose;
   Stage: TForm;
   Track: TMotionTrack;
+
+  Channel: TMotionChannel;
+  Rows: TArray<TPreviewRow>;
+  RowCount: Integer;
+  RootFrames: TFrameSamples;
+  ByTarget: TDictionary<TControl, Integer>;
+
+  procedure Collect(Line: TMotionTimeline; Layers: TMotionTracks;
+    const Samples: TFrameSamples);
+  var
+    J, Delta, Slot: Integer;
+    Child: TMotionTimeline;
+    ChildFrames: TFrameSamples;
+    Layer: TMotionTrack;
+  begin
+    for J := 0 to Layers.Count - 1 do
+    begin
+      Layer := Layers[J];
+      // Mirror ApplyFrame in depth-first order. For a shared control only
+      // the last animated track writes a pose. Preserve its original z slot.
+      if Assigned(ByTarget) and Assigned(Layer.Target) and
+         ByTarget.TryGetValue(Layer.Target, Slot) then
+      begin
+        if Layer.EffectiveChannel.Count = 0 then Continue;
+      end
+      else
+      begin
+        Slot := RowCount;
+        Inc(RowCount);
+        if RowCount > Length(Rows) then SetLength(Rows, RowCount * 2);
+        if Assigned(ByTarget) and Assigned(Layer.Target) then
+          ByTarget.Add(Layer.Target, Slot);
+      end;
+      Rows[Slot].Track := Layer;
+      Rows[Slot].Frames := Samples;
+    end;
+    if (Line = nil) or (SoloRow >= 0) then Exit;
+    for J := 0 to Line.ChildCount - 1 do
+    begin
+      Child := Line.ChildAt(J);
+      // Map each ghost independently across loop boundaries and holds.
+      for Delta := Low(Samples) to High(Samples) do
+        if Samples[Delta] < 0 then ChildFrames[Delta] := -1
+        else ChildFrames[Delta] := Child.MapParentFrame(Samples[Delta]);
+      Collect(Child, Child.Tracks, ChildFrames);
+    end;
+  end;
 
   function SamePose(const A, B: TMotionPose): Boolean;
   begin
@@ -199,6 +253,23 @@ var
   end;
 begin
   if Tracks = nil then raise EArgumentNilException.Create('Tracks');
+  if Ghosts < 0 then Ghosts := 0;
+  if Ghosts > High(Fade) then Ghosts := High(Fade);
+  for I := Low(RootFrames) to High(RootFrames) do
+    if (Abs(I) > Ghosts) or (Frame < 0) or (Frame >= Duration) or
+       (Frame + I < 0) or (Frame + I >= Duration) then RootFrames[I] := -1
+    else RootFrames[I] := Frame + I;
+  RowCount := 0;
+  SetLength(Rows, Tracks.Count);
+  ByTarget := nil;
+  if Assigned(Root) and (SoloRow < 0) and (Root.ChildCount > 0) then
+    ByTarget := TDictionary<TControl, Integer>.Create;
+  try
+    Collect(Root, Tracks, RootFrames);
+    SetLength(Rows, RowCount);
+  finally
+    ByTarget.Free;
+  end;
   if FWindow = nil then
   begin
     FWindow := TForm.CreateNew(nil);
@@ -206,37 +277,36 @@ begin
     FWindow.Caption := 'Motion preview';
     FWindow.ClientWidth := 640;
     FWindow.ClientHeight := 360;
-    for I := 0 to Tracks.Count - 1 do
-      if Assigned(Tracks[I].Target) and (Tracks[I].Target.Parent is TForm) then
+    for I := 0 to Length(Rows) - 1 do
+      if Assigned(Rows[I].Track.Target) and (Rows[I].Track.Target.Parent is TForm) then
       begin
-        Stage := TForm(Tracks[I].Target.Parent);
+        Stage := TForm(Rows[I].Track.Target.Parent);
         FWindow.ClientWidth := Stage.ClientWidth;
         FWindow.ClientHeight := Stage.ClientHeight;
         FWindow.Fill.Assign(Stage.Fill);
         Break;
       end;
   end;
-  if Ghosts < 0 then Ghosts := 0;
-  if Ghosts > High(Fade) then Ghosts := High(Fade);
   // Grow at most twice. Reuse and hide spare slots on subsequent toggles.
-  if (Ghosts > FRadius) or NeedsRebuild(Tracks) then
+  if (Ghosts > FRadius) or NeedsRebuild(Rows) then
   begin
     FRadius := Ghosts;
-    Rebuild(Tracks);
+    Rebuild(Rows);
   end;
-  for I := 0 to Tracks.Count - 1 do
+  for I := 0 to Length(Rows) - 1 do
   begin
     Base := I * (2 * FRadius + 1) + 2 * FRadius;
     if FVisuals[Base] = nil then Continue;
-    Track := Tracks[I];
-    if (Track.Hidden and (Track.Channel.Count > 0)) or ((SoloRow >= 0) and (SoloRow <> I)) or
+    Track := Rows[I].Track;
+    Channel := Track.EffectiveChannel;
+    if (Track.Hidden and (Channel.Count > 0)) or ((SoloRow >= 0) and (SoloRow <> I)) or
        (Frame < 0) or (Frame >= Duration) then
     begin
       for Offset := 0 to 2 * FRadius do TPreviewAccess(FVisuals[Base - Offset]).Visible := False;
       Continue;
     end;
-    if Track.Channel.Count = 0 then Current := Track.Capture
-    else Current := Track.Channel.Sample(Frame);
+    if Channel.Count = 0 then Current := Track.Capture
+    else Current := Channel.Sample(Rows[I].Frames[0]);
     DrawPose(Base, Current, Fade[0]);
     for Side := 0 to 1 do
     begin
@@ -244,14 +314,14 @@ begin
       for Distance := 1 to FRadius do
       begin
         Offset := Distance * 2 - Side;
-        SampleFrame := Frame + (Side * 2 - 1) * Distance;
-        if (Distance > Ghosts) or (Track.Channel.Count = 0) or
-           (SampleFrame < 0) or (SampleFrame >= Duration) then
+        SampleFrame := Rows[I].Frames[(Side * 2 - 1) * Distance];
+        if (Distance > Ghosts) or (Channel.Count = 0) or
+           (SampleFrame < 0) then
         begin
           TPreviewAccess(FVisuals[Base - Offset]).Visible := False;
           Continue;
         end;
-        P := Track.Channel.Sample(SampleFrame);
+        P := Channel.Sample(SampleFrame);
         // A held frame must not brighten a partially transparent object.
         if SamePose(Current, P) or SamePose(Nearer, P) then
           TPreviewAccess(FVisuals[Base - Offset]).Visible := False

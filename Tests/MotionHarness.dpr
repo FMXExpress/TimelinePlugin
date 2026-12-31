@@ -57,7 +57,8 @@ procedure TestPreviewControls(Editor: Vcl.Forms.TForm; Line: TMotionTimeline);
 var
   Grid, Stage: TPaintBox;
   Solo, Onion: TCheckBox;
-  OriginalFrame: Integer;
+  OriginalFrame, I: Integer;
+  Menu: TMenuItem;
   procedure MenuAction(ID: Integer);
   var
     I: Integer;
@@ -89,6 +90,21 @@ begin
   Grid.Repaint;
   Check(not MotionPanelDirty(Editor), 'Folding dirtied the draft');
   MenuAction(46);
+  Grid.PopupMenu.OnPopup(Grid.PopupMenu);
+  Menu := nil;
+  for I := 0 to Grid.PopupMenu.Items.Count - 1 do
+    if Grid.PopupMenu.Items[I].Count > 0 then Menu := Grid.PopupMenu.Items[I];
+  Check(Assigned(Menu) and (Menu.Count = 1), 'Named track menu missing');
+  Menu.Items[0].Click;
+  Check(MotionPanelDirty(Editor) and (Line.Tracks[0].SourceTimeline = nil),
+    'Link must stay in draft');
+  Press(Editor, 'F5 Extend');
+  MenuAction(47);
+  Press(Editor, 'Undo');
+  MenuAction(48);
+  Press(Editor, 'Revert');
+  Check(not MotionPanelDirty(Editor) and (Line.ChildAt(0).Tracks[0].Channel.Count = 3),
+    'Link actions changed the source keys');
   Press(Editor, 'FMX preview');
   Scrub(3);
   Press(Editor, 'Mark in');
@@ -328,7 +344,8 @@ procedure Main;
 var
   Owner: TComponent;
   Line: TMotionTimeline;
-  Ball: TCircle;
+  Child: TMotionTimeline;
+  Ball, Satellite: TCircle;
   FloorLine: TRectangle;
   Track: TMotionTrack;
   Driver: TDriver;
@@ -354,6 +371,19 @@ begin
     Track.Channel.Put(119,Track.Capture,meHold);
     Track.Folder := 'Scene';
     Line.Tracks.Bind(FloorLine).Folder := 'Scene';
+    Satellite := TCircle.Create(Owner);
+    Satellite.Name := 'Satellite';
+    Satellite.SetBounds(64,160,20,20);
+    Child := TMotionTimeline.Create(Owner);
+    Child.Name := 'Orbit';
+    Child.FrameCount := 40;
+    Child.ParentStart := 10;
+    Track := Child.Tracks.Bind(Satellite);
+    Track.TrackName := 'Glide';
+    Track.Channel.Put(0,Track.Capture,meIn);
+    Track.Channel.Put(20,TMotionPose.AtXY(500,160),meOut);
+    Track.Channel.Put(39,Track.Capture,meHold);
+    Child.ParentTimeline := Line;
     if FindCmdLineSwitch('test',True) then
     begin
       Driver := TDriver.Create;
