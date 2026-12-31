@@ -3,18 +3,19 @@ unit MotionTimeline;
 interface
 
 uses
-  System.Classes, System.SysUtils, System.Diagnostics, FMX.Types, FMX.Controls,
+  System.Classes, System.Generics.Collections, System.SysUtils, System.Diagnostics, FMX.Types, FMX.Controls,
   MotionCore;
 
 type
   TMotionTimeline = class;
+  TMotionChildMode = (mcLoop, mcOnce, mcFixed);
   TMotionTarget = FMX.Controls.TControl;
 
   TMotionTrack = class(TCollectionItem)
   private
     FChannel: TMotionChannel;
     FTarget: TControl;
-    FTrackName: string;
+    FTrackName, FFolder: string;
     FLocked, FHidden: Boolean;
     procedure SetTarget(Value: TControl);
   protected
@@ -29,6 +30,7 @@ type
     property Channel: TMotionChannel read FChannel;
   published
     property Target: TControl read FTarget write SetTarget;
+    property Folder: string read FFolder write FFolder;
     property TrackName: string read FTrackName write FTrackName;
     property Locked: Boolean read FLocked write FLocked default False;
     property Hidden: Boolean read FHidden write FHidden default False;
@@ -45,6 +47,10 @@ type
 
   TMotionTimeline = class(TComponent)
   private
+    FChildren: TList<TMotionTimeline>;
+    FParentTimeline: TMotionTimeline;
+    FParentStart, FFixedFrame: Integer;
+    FChildMode: TMotionChildMode;
     FTracks: TMotionTracks;
     FFrameLabels: TStrings;
     FTimer: TTimer;
@@ -52,6 +58,12 @@ type
     FFrame, FStart, FFPS, FLength: Integer;
     FLoop, FAutoPlay: Boolean;
     FOnFrame: TNotifyEvent;
+    procedure SetParentTimeline(Value: TMotionTimeline);
+    procedure SetParentStart(Value: Integer);
+    procedure SetChildMode(Value: TMotionChildMode);
+    procedure SetFixedFrame(Value: Integer);
+    procedure FollowParent(Notify: Boolean);
+    procedure ApplyFrame(Frame: Integer; Notify: Boolean);
     procedure SetTracks(Value: TMotionTracks);
     procedure SetFrameLabels(Value: TStrings);
     function RequireLabel(const AName: string): Integer;
@@ -77,6 +89,10 @@ type
     property CurrentFrame: Integer read FFrame;
     property Playing: Boolean read GetPlaying;
   published
+    property ParentTimeline: TMotionTimeline read FParentTimeline write SetParentTimeline;
+    property ParentStart: Integer read FParentStart write SetParentStart default 0;
+    property ChildMode: TMotionChildMode read FChildMode write SetChildMode default mcLoop;
+    property FixedFrame: Integer read FFixedFrame write SetFixedFrame default 0;
     property Tracks: TMotionTracks read FTracks write SetTracks;
     // Each entry uses Name=Frame, with the same zero-based numbering as Seek.
     property FrameLabels: TStrings read FFrameLabels write SetFrameLabels;
@@ -114,6 +130,7 @@ procedure TMotionTrack.Assign(Source: TPersistent);
 begin
   if Source is TMotionTrack then
   begin
+    Folder := TMotionTrack(Source).Folder;
     TrackName := TMotionTrack(Source).TrackName;
     Locked := TMotionTrack(Source).Locked;
     Hidden := TMotionTrack(Source).Hidden;
@@ -204,6 +221,7 @@ end;
 constructor TMotionTimeline.Create(AOwner: TComponent);
 begin
   inherited;
+  FChildren := TList<TMotionTimeline>.Create;
   FTracks := TMotionTracks.Create(Self);
   FFrameLabels := TStringList.Create;
   FLength := 120;
@@ -217,6 +235,19 @@ end;
 destructor TMotionTimeline.Destroy;
 begin
   FreeAndNil(FTimer);
+  // Edges are non-owning. Break both directions before base-class destruction,
+  // including timelines with the same owner, which may receive no notifications.
+  if Assigned(FParentTimeline) then FParentTimeline.FChildren.Remove(Self);
+  FParentTimeline := nil;
+  if Assigned(FChildren) then
+  begin
+    while FChildren.Count > 0 do
+    begin
+      FChildren.Last.FParentTimeline := nil;
+      FChildren.Delete(FChildren.Count - 1);
+    end;
+    FreeAndNil(FChildren);
+  end;
   FreeAndNil(FFrameLabels);
   FreeAndNil(FTracks);
   inherited;
@@ -236,7 +267,91 @@ procedure TMotionTimeline.Loaded;
 begin
   inherited;
   if csDesigning in ComponentState then Exit;
-  if AutoPlay then Play else Seek(0);
+  if Assigned(FParentTimeline) then FollowParent(False)
+  else if AutoPlay then Play else Seek(0);
+end;
+
+procedure TMotionTimeline.SetParentTimeline(Value: TMotionTimeline);
+var
+  Ancestor: TMotionTimeline;
+begin
+  if Value = FParentTimeline then Exit;
+  Ancestor := Value;
+  while Assigned(Ancestor) do
+  begin
+    if Ancestor = Self then raise EArgumentException.Create('Timeline cycle');
+    if csDestroying in Ancestor.ComponentState then
+      raise EArgumentException.Create('Parent timeline is being destroyed');
+    Ancestor := Ancestor.ParentTimeline;
+  end;
+  if Assigned(Value) then Value.FChildren.Add(Self);
+  if Assigned(FParentTimeline) then FParentTimeline.FChildren.Remove(Self);
+  FParentTimeline := Value;
+  Stop;
+  FollowParent(False);
+end;
+
+procedure TMotionTimeline.SetParentStart(Value: Integer);
+begin
+  if (Value < 0) or (Value >= MaxMotionFrames) then
+    raise ERangeError.Create('Invalid parent start');
+  FParentStart := Value;
+  FollowParent(False);
+end;
+
+procedure TMotionTimeline.SetChildMode(Value: TMotionChildMode);
+begin
+  FChildMode := Value;
+  FollowParent(False);
+end;
+
+procedure TMotionTimeline.SetFixedFrame(Value: Integer);
+begin
+  if (Value < 0) or (Value >= MaxMotionFrames) then
+    raise ERangeError.Create('Invalid fixed frame');
+  FFixedFrame := Value;
+  FollowParent(False);
+end;
+
+procedure TMotionTimeline.FollowParent(Notify: Boolean);
+var
+  Local: Integer;
+begin
+  if (FParentTimeline = nil) or
+     ((ComponentState * [csLoading, csDestroying, csDesigning]) <> []) or
+     ((FParentTimeline.ComponentState * [csLoading, csDestroying, csDesigning]) <> []) then Exit;
+  Local := FParentTimeline.CurrentFrame - FParentStart;
+  if Local < 0 then Local := 0
+  else
+    case FChildMode of
+      mcLoop: Local := Local mod FLength;
+      mcOnce: if Local >= FLength then Local := FLength - 1;
+      mcFixed: begin
+        Local := FFixedFrame;
+        if Local >= FLength then Local := FLength - 1;
+      end;
+    end;
+  ApplyFrame(Local, Notify);
+end;
+
+procedure TMotionTimeline.ApplyFrame(Frame: Integer; Notify: Boolean);
+var
+  I: Integer;
+  Child: TMotionTimeline;
+  Changed: Boolean;
+begin
+  Changed := FFrame <> Frame;
+  FFrame := Frame;
+  for I := 0 to FTracks.Count - 1 do FTracks[I].Apply(Frame);
+  I := 0;
+  while I < FChildren.Count do
+  begin
+    Child := FChildren[I];
+    Child.FollowParent(Notify);
+    // A callback may detach the child during playback.
+    if (I < FChildren.Count) and (FChildren[I] = Child) then Inc(I);
+  end;
+  if Notify and Changed and Assigned(FOnFrame) then FOnFrame(Self);
 end;
 
 procedure TMotionTimeline.SetTracks(Value: TMotionTracks);
@@ -298,7 +413,8 @@ begin
   if (Value < 1) or (Value > MaxMotionFrames) then
     raise ERangeError.Create('Invalid frame count');
   FLength := Value;
-  if FFrame >= Value then Seek(Value - 1);
+  if Assigned(FParentTimeline) then FollowParent(False)
+  else if FFrame >= Value then Seek(Value - 1);
 end;
 
 procedure TMotionTimeline.RestartClock;
@@ -309,26 +425,23 @@ begin
 end;
 
 procedure TMotionTimeline.Seek(Frame: Integer);
-var
-  I: Integer;
 begin
   if (Frame < 0) or (Frame >= FLength) then raise ERangeError.Create('Invalid frame');
   if csDesigning in ComponentState then Exit;
-  FFrame := Frame;
+  ApplyFrame(Frame, False);
   if FTimer.Enabled then RestartClock;
-  for I := 0 to FTracks.Count - 1 do FTracks[I].Apply(Frame);
 end;
 
 procedure TMotionTimeline.Play;
 begin
-  if (csDesigning in ComponentState) or FTimer.Enabled then Exit;
+  if Assigned(FParentTimeline) or (csDesigning in ComponentState) or FTimer.Enabled then Exit;
   GotoAndPlay(FFrame);
 end;
 
 procedure TMotionTimeline.GotoAndPlay(Frame: Integer);
 begin
   Seek(Frame);
-  if (csDesigning in ComponentState) or FTimer.Enabled then Exit;
+  if Assigned(FParentTimeline) or (csDesigning in ComponentState) or FTimer.Enabled then Exit;
   RestartClock;
   FTimer.Enabled := True;
 end;
@@ -357,8 +470,8 @@ end;
 procedure TMotionTimeline.Tick(Sender: TObject);
 var
   N: Int64;
-  I: Integer;
 begin
+  if Assigned(FParentTimeline) or not FTimer.Enabled then Exit;
   N := FStart + (FClock.ElapsedMilliseconds * FFPS) div 1000;
   if not FLoop and (N >= FLength) then
   begin
@@ -367,9 +480,7 @@ begin
   end;
   N := N mod FLength;
   if N = FFrame then Exit;
-  FFrame := Integer(N);
-  for I := 0 to FTracks.Count - 1 do FTracks[I].Apply(FFrame);
-  if Assigned(FOnFrame) then FOnFrame(Self);
+  ApplyFrame(Integer(N), True);
 end;
 
 initialization

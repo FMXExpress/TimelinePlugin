@@ -88,6 +88,50 @@ is elapsed time and the vertical axis is progress. Both are bounded to 0..1.
 Apply the curve, preview with Enter, then Apply the timeline. The curve
 belongs to the starting key and travels with it during copy and retiming.
 
+## Track folders
+
+Shift-select adjacent rows and right-click inside the selection. Choose
+**Assign selection to folder** and enter a name. An empty name removes
+membership. The folder name is saved in each track and can also be set in
+the Object Inspector. Folder lock and visibility commands apply the opposite
+of the current row's state to every track with that name.
+
+**Collapse / expand folder** leaves the first track of each contiguous run
+visible and editable. It never changes playback. The [+] prefix marks a
+collapsed run. Expand all folders before editing multiple rows. Moving between
+tracks can also expand the list to reveal a selected control. Folders are
+one level deep and do not change component parentage or FMX stacking.
+
+## Reusable clips
+
+Right-click a track and choose **Save animation clip**. A single cell saves the
+whole track within the document duration. Shift-select a range on one row to
+save just its authored keys and relative timing. The default folder is
+Documents/TimelinePlugin/Clips. Each .motionclip stores one track, including
+blank keys, absolute positions, easing and path bends. Clips contain no
+component instances, event handlers or executable scripts.
+
+Choose a destination track and frame and right-click **Insert from library**.
+A clip is copied into editable keys, extending the document when needed.
+An occupied destination key blocks the whole insertion. Empty cells in a clip
+leave existing keys in place. The first frame of a newly bound track normally
+has a key, so start later or clear that key. Undo removes the insertion.
+Files are independent of the draft. Cancel and Revert do not remove saved files.
+
+## Nested playback
+
+Set a second TMotionTimeline's ParentTimeline to the root timeline in the
+Object Inspector. Set ParentStart to a zero-based parent frame. Before that
+point the child holds frame 0. From that point each parent frame advances one
+child frame. Use mcLoop for repeating motion, mcOnce to hold the final pose,
+or mcFixed to hold FixedFrame. Children can drive further children. A cycle
+raises EArgumentException. Bind separate controls to avoid conflicting writes.
+
+Only the root runs a clock. Seeking the root evaluates descendants without
+firing OnFrame. A child's Playing reports its own timer state, so it stays
+False while parent-driven. The editor previews one timeline at a time.
+Run the application to see the full hierarchy.
+
 ## Motion paths and animation presets
 
 Select a span between two visible keys and enable **Drag motion path**.
@@ -201,6 +245,7 @@ For a Win64 build, use a RAD Studio command prompt at the repository root.
 ```bat
 if not exist build mkdir build
 dcc64 -B -Ebuild -N0build Tests\MotionTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionClipTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionPresetTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionFMXTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionHarness.dpr
@@ -215,7 +260,7 @@ auto key, FMX preview and disposal while playing. Optional -capture
 writes timeline.bmp and curve.bmp in the working directory. A passing run
 prints PASS and exits with code 0. Use a desktop session.
 
-On Linux, copy the four Win64 executables into build and run
+On Linux, copy the five Win64 executables into build and run
 `bash Tests/run-wine.sh build`. Set WINE to the path of your Wine launcher
 if necessary. Without DISPLAY the script uses xvfb-run (requires Xvfb and
 xauth). Wine needs local Unix socket support. Use a dedicated Wine prefix.

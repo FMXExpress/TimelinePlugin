@@ -17,7 +17,7 @@ uses
   Winapi.Windows, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus,
-  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets;
+  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary;
 
 const
   LabelWidth = 148;
@@ -63,6 +63,9 @@ type
     Limited: Boolean;
     RangeDrag: Integer;
     FrameMenu: TPopupMenu;
+    Folded: TStringList;
+    RowMap: TArray<Integer>;
+    MapDirty: Boolean;
     Timer: TTimer;
     Clock: TStopwatch;
     FPS, StartFrame: Integer;
@@ -86,6 +89,10 @@ type
     procedure InsertPreset;
 
     function Channels(First, N: Integer): TMotionChannels;
+    function TrackAt(Y: Integer): Integer;
+    procedure BuildRows;
+    procedure FolderAction(ID: Integer);
+    procedure ClipAction(ID: Integer);
     procedure SingleCell;
     procedure EditKeys(ID: Integer);
     procedure DropKeys;
@@ -146,6 +153,7 @@ begin
   if Assigned(MonitorTimer) then MonitorTimer.Enabled := False;
   Source := nil;
   FreeAndNil(Preview);
+  Folded.Free;
   Pending.Free;
   Clip.Free;
   Doc.Free;
@@ -173,6 +181,7 @@ begin
         T := Line.Tracks[I];
         W.WriteString(IntToHex(NativeUInt(T.Target),SizeOf(Pointer)*2));
         W.WriteString(T.TrackName);
+        W.WriteString(T.Folder);
         W.WriteBoolean(T.Hidden);
         W.WriteBoolean(T.Locked);
         T.Channel.WriteKeys(W);
@@ -258,6 +267,8 @@ begin
   Scrub := False;
   UndoList.Clear;
   RedoList.Clear;
+  Folded.Clear;
+  MapDirty := True;
   Doc.Tracks.Assign(Source.Tracks);
   Doc.Duration := Source.FrameCount;
   Limited := False;
@@ -362,6 +373,10 @@ var
 begin
   Source := Line;
   Source.FreeNotification(Self);
+  Folded := TStringList.Create;
+  Folded.Sorted := True;
+  Folded.Duplicates := dupIgnore;
+  MapDirty := True;
   Cell := 16;
   Doc := TEditState.Create;
   Doc.Tracks.Assign(Line.Tracks);
@@ -512,6 +527,15 @@ begin
   Command('Mark in',29);
   Command('Mark out',30);
   Command('Full range',31);
+  Command('-',0);
+  Command('Save animation clip...',40);
+  Command('Insert from library...',41);
+  Command('-',0);
+  Command('Assign selection to folder...',42);
+  Command('Collapse / expand folder',43);
+  Command('Lock / unlock folder',44);
+  Command('Hide / show folder',45);
+  Command('Expand all folders',46);
   Grid.PopupMenu := FrameMenu;
   Grid.Name := 'FrameGrid';
   Stage.Name := 'MotionStage';
@@ -553,6 +577,146 @@ begin
   for I := 0 to N - 1 do Result[I] := Doc.Tracks[First + I].Channel;
 end;
 
+function TMotionWindow.TrackAt(Y: Integer): Integer;
+var
+  N: Integer;
+begin
+  if Y < RowHeight then Exit(-1);
+  N := Rows.Position + Y div RowHeight - 1;
+  if N >= Length(RowMap) then Exit(Doc.Tracks.Count);
+  Result := RowMap[N];
+end;
+
+procedure TMotionWindow.BuildRows;
+var
+  I, N: Integer;
+  Name: string;
+begin
+  SetLength(RowMap,Doc.Tracks.Count);
+  N := 0;
+  for I := 0 to Doc.Tracks.Count - 1 do
+  begin
+    Name := Doc.Tracks[I].Folder;
+    if (I > 0) and (Name <> '') and SameText(Name,Doc.Tracks[I-1].Folder)
+      and (Folded.IndexOf(Name) >= 0) then Continue;
+    RowMap[N] := I;
+    Inc(N);
+  end;
+  SetLength(RowMap,N);
+  MapDirty := False;
+end;
+
+procedure TMotionWindow.FolderAction(ID: Integer);
+var
+  Name: string;
+  I, J: Integer;
+  Value: Boolean;
+begin
+  if Selected = nil then Exit;
+  Name := Selected.Folder;
+  if ID = 46 then Folded.Clear
+  else if ID = 42 then
+  begin
+    if not Editable(KeyArea.Top,KeyArea.Height) then Exit;
+    if not InputQuery('Track folder','Folder name (empty removes membership)',Name) then Exit;
+    SaveStep;
+    Folded.Clear;
+    for I := KeyArea.Top to KeyArea.Bottom - 1 do Doc.Tracks[I].Folder := Trim(Name);
+  end
+  else
+  begin
+    if Name = '' then
+    begin
+      Status.Caption := 'Assign tracks to a folder first.';
+      Exit;
+    end;
+    if ID = 43 then
+    begin
+      J := Folded.IndexOf(Name);
+      if J >= 0 then Folded.Delete(J)
+      else
+      begin
+        Folded.Add(Name);
+        while (Doc.Row > 0) and SameText(Doc.Tracks[Doc.Row-1].Folder,Name) do
+          Dec(Doc.Row);
+      end;
+    end
+    else
+    begin
+      SaveStep;
+      if ID = 44 then Value := not Selected.Locked else Value := not Selected.Hidden;
+      for I := 0 to Doc.Tracks.Count - 1 do
+        if SameText(Doc.Tracks[I].Folder,Name) then
+          if ID = 44 then Doc.Tracks[I].Locked := Value else Doc.Tracks[I].Hidden := Value;
+    end;
+  end;
+  MapDirty := True;
+  SingleCell;
+  RefreshView;
+end;
+
+procedure TMotionWindow.ClipAction(ID: Integer);
+var
+  Name: string;
+  A: TMotionChannel;
+  Block: TMotionBlock;
+  Dest, Temp: TMotionChannels;
+  First, Last, Duration, NewLength: Integer;
+begin
+  if Selected = nil then Exit;
+  try
+    if ID = 40 then
+    begin
+      if KeyArea.Height <> 1 then
+      begin
+        Status.Caption := 'Select keys on one track to save a clip.';
+        Exit;
+      end;
+      First := KeyArea.Left;
+      Last := KeyArea.Right - 1;
+      if KeyArea.Width = 1 then
+      begin
+        First := 0;
+        Last := Doc.Duration - 1;
+      end;
+      if not NewMotionClip(Name) then Exit;
+      SaveMotionClip(Name,Selected.Channel,First,Last);
+      Status.Caption := 'Saved ' + ExtractFileName(Name);
+      Exit;
+    end;
+    if not Editable(Doc.Row,1) or not ChooseMotionClip(Name) then Exit;
+    A := TMotionChannel.Create;
+    try
+      Duration := LoadMotionClip(Name,A);
+      if Duration > MaxMotionFrames - Doc.Frame then
+        raise ERangeError.Create('Clip extends beyond timeline limit');
+      NewLength := Max(Doc.Duration,Doc.Frame + Duration);
+      Dest := Channels(Doc.Row,1);
+      SetLength(Temp,1);
+      Temp[0] := A;
+      Block := TMotionBlock.Create(Temp,0,Duration-1);
+      try
+        if not Block.CanPlace(Dest,Doc.Frame,NewLength) then
+        begin
+          Status.Caption := 'Clip blocked by existing keys. Choose an empty destination.';
+          Exit;
+        end;
+        SaveStep;
+        Block.Place(Dest,Doc.Frame,NewLength);
+        Doc.Duration := NewLength;
+        KeyArea := Rect(Doc.Frame,Doc.Row,Doc.Frame+Duration,Doc.Row+1);
+        RefreshView;
+      finally
+        Block.Free;
+      end;
+    finally
+      A.Free;
+    end;
+  except
+    on E: Exception do MessageDlg(E.Message,mtError,[mbOK],0);
+  end;
+end;
+
 procedure TMotionWindow.SingleCell;
 begin
   KeyArea := Rect(Doc.Frame, Doc.Row, Doc.Frame + 1, Doc.Row + 1);
@@ -566,6 +730,11 @@ begin
   if (First < 0) or (First + N > Doc.Tracks.Count) then
   begin
     Status.Caption := 'Not enough destination tracks.';
+    Exit;
+  end;
+  if (N > 1) and (Folded.Count > 0) then
+  begin
+    Status.Caption := 'Expand all folders before editing multiple rows.';
     Exit;
   end;
   for I := First to First + N - 1 do
@@ -608,6 +777,7 @@ var
   Block: TMotionBlock;
 begin
   if Selected = nil then Exit;
+  if (ID = 11) and (KeyArea.Height > 1) and (Folded.Count > 0) then Exit;
   if ID = 13 then
   begin
     if Clip = nil then Exit;
@@ -670,6 +840,7 @@ end;
 procedure TMotionWindow.SaveStep;
 begin
   Timer.Enabled := False;
+  MapDirty := True;
   if not Drag then FitWidth := 0;
   Dirty := True;
   UndoList.Add(Doc.Clone);
@@ -684,6 +855,8 @@ begin
   Dirty := True;
   ToList.Add(Doc);
   Doc := FromList.Extract(FromList.Last);
+  MapDirty := True;
+  SingleCell;
 end;
 
 procedure TMotionWindow.RefreshPaint(Sender: TObject);
@@ -716,12 +889,24 @@ var
 begin
   if Limited then Playback.Clamp(Doc.Duration) else Playback.Reset(Doc.Duration);
   Scroll.Max := Doc.Duration - 1;
-  Rows.Max := Max(0, Doc.Tracks.Count - 1);
+  if MapDirty then BuildRows;
+  Rows.Max := Max(0,Length(RowMap) - 1);
   N := Max(1, (Grid.Width - LabelWidth) div Cell);
   if (Doc.Frame < Scroll.Position) or (Doc.Frame >= Scroll.Position + N) then
     Scroll.Position := Max(0, Doc.Frame - N div 2);
-  if (Doc.Row < Rows.Position) or (Doc.Row >= Rows.Position + Grid.Height div RowHeight - 1) then
-    Rows.Position := Doc.Row;
+  N := Doc.Row;
+  if Folded.Count > 0 then
+  begin
+    if not TArray.BinarySearch<Integer>(RowMap,Doc.Row,N) then
+    begin
+      Folded.Clear;
+      BuildRows;
+      Rows.Max := Max(0,Length(RowMap)-1);
+      N := Doc.Row;
+    end;
+  end;
+  if (N < Rows.Position) or (N >= Rows.Position + Grid.Height div RowHeight - 1) then
+    Rows.Position := N;
   Easing.Enabled := (Selected <> nil) and not Selected.Locked and (Selected.Channel.Find(Doc.Frame) >= 0);
   Easing.ItemIndex := Ord(CurrentEase);
   Status.Caption := Format('Frame %d / %d     %d fps     %.2f s     Shift+drag selects keys',
@@ -819,6 +1004,14 @@ begin
   end;
   Timer.Enabled := False;
   case ID of
+    40,41: begin
+      ClipAction(ID);
+      Exit;
+    end;
+    42..46: begin
+      FolderAction(ID);
+      Exit;
+    end;
     29..32: begin
       Limited := ID <> 31;
       case ID of
@@ -1044,7 +1237,7 @@ end;
 procedure TMotionWindow.PaintGrid(Sender: TObject);
 var
   C: TCanvas;
-  I, F, X, Y, K, First, Last, R: Integer;
+  I, F, X, Y, K, First, Last, R, Slot: Integer;
   A: TMotionChannel;
   Title: string;
 
@@ -1157,12 +1350,18 @@ begin
   First := Scroll.Position;
   Last := Min(Doc.Duration - 1, First + (Grid.Width - LabelWidth) div Cell);
   DrawRuler;
-  for I := Rows.Position to Min(Doc.Tracks.Count - 1, Rows.Position + Grid.Height div RowHeight) do
+  for Slot := Rows.Position to Min(High(RowMap), Rows.Position + Grid.Height div RowHeight) do
   begin
-    Y := (I - Rows.Position + 1) * RowHeight;
+    I := RowMap[Slot];
+    Y := (Slot - Rows.Position + 1) * RowHeight;
     C.Brush.Color := $403831;
     if I = Doc.Row then C.Brush.Color := $946031;
     Title := Doc.Tracks[I].DisplayName;
+    if Doc.Tracks[I].Folder <> '' then
+    begin
+      Title := Doc.Tracks[I].Folder + ' / ' + Title;
+      if Folded.IndexOf(Doc.Tracks[I].Folder) >= 0 then Title := '[+] ' + Title;
+    end;
     if Doc.Tracks[I].Hidden then Title := '[off] ' + Title;
     if Doc.Tracks[I].Locked then Title := '[lock] ' + Title;
     C.TextRect(Rect(0,Y,LabelWidth-1,Y+RowHeight-1), 8, Y+5, Title);
@@ -1408,7 +1607,7 @@ begin
   Scrub := False;
   if Sender = Grid then
   begin
-    R := Rows.Position + Y div RowHeight - 1;
+    R := TrackAt(Y);
     F := EnsureRange(Scroll.Position + (X - LabelWidth) div Cell, 0, Doc.Duration - 1);
     if Button = mbRight then
     begin
@@ -1444,6 +1643,11 @@ begin
     end;
     if (Y >= RowHeight) and (R < Doc.Tracks.Count) and (X >= LabelWidth) then
     begin
+      if (ssShift in Shift) and (R <> Doc.Row) and (Folded.Count > 0) then
+      begin
+        Status.Caption := 'Expand all folders before selecting multiple rows.';
+        Exit;
+      end;
       if ssShift in Shift then
       begin
         Selecting := True;
@@ -1540,7 +1744,8 @@ begin
     end
     else if Selecting then
     begin
-      R := EnsureRange(Rows.Position + Y div RowHeight - 1, 0, Doc.Tracks.Count - 1);
+      R := EnsureRange(TrackAt(Y), 0, Doc.Tracks.Count - 1);
+      if Folded.Count > 0 then R := Doc.Row;
       KeyArea := Rect(Min(F,Doc.Frame),Min(R,Doc.Row),Max(F,Doc.Frame)+1,Max(R,Doc.Row)+1);
     end
     else

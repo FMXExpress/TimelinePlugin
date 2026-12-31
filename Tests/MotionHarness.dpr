@@ -5,9 +5,11 @@ program MotionHarness;
 uses
   System.SysUtils, System.Classes, System.Types, Winapi.Windows,
   FMX.Forms, FMX.Objects,
-  Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Graphics,
+  Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.Menus, Vcl.ExtCtrls, Vcl.Graphics,
   MotionCore in '..\TimeLineComponent\MotionCore.pas',
   MotionPresets in '..\TimeLineComponent\MotionPresets.pas',
+  MotionClips in '..\TimeLineComponent\MotionClips.pas',
+  MotionLibrary in '..\TimeLineComponent\MotionLibrary.pas',
   MotionTimeline in '..\TimeLineComponent\MotionTimeline.pas',
   MotionCurveEditor in '..\TimeLineComponent\MotionCurveEditor.pas',
   MotionPreview in '..\TimeLineComponent\MotionPreview.pas',
@@ -56,6 +58,18 @@ var
   Grid, Stage: TPaintBox;
   Solo, Onion: TCheckBox;
   OriginalFrame: Integer;
+  procedure MenuAction(ID: Integer);
+  var
+    I: Integer;
+  begin
+    for I := 0 to Grid.PopupMenu.Items.Count - 1 do
+      if Grid.PopupMenu.Items[I].Tag = ID then
+      begin
+        Grid.PopupMenu.Items[I].Click;
+        Exit;
+      end;
+    raise Exception.CreateFmt('Missing context command %d',[ID]);
+  end;
   procedure Scrub(Frame: Integer);
   var
     X: Integer;
@@ -71,6 +85,10 @@ begin
   Solo := NamedCheckBox(Editor, 'SoloTrack');
   Onion := NamedCheckBox(Editor, 'OnionSkin');
   OriginalFrame := Line.CurrentFrame;
+  MenuAction(43);
+  Grid.Repaint;
+  Check(not MotionPanelDirty(Editor), 'Folding dirtied the draft');
+  MenuAction(46);
   Press(Editor, 'FMX preview');
   Scrub(3);
   Press(Editor, 'Mark in');
@@ -334,7 +352,8 @@ begin
     Track.Channel.Put(60,TMotionPose.AtXY(544,32),meIn);
     Track.Channel.Put(90,TMotionPose.AtXY(296,252),meOut);
     Track.Channel.Put(119,Track.Capture,meHold);
-    Line.Tracks.Bind(FloorLine);
+    Track.Folder := 'Scene';
+    Line.Tracks.Bind(FloorLine).Folder := 'Scene';
     if FindCmdLineSwitch('test',True) then
     begin
       Driver := TDriver.Create;
