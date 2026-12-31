@@ -2,15 +2,17 @@ unit MotionEditor;
 
 interface
 
-procedure Register;
+uses MotionTimeline;
+
+function EditMotionTimeline(Line: TMotionTimeline): Boolean;
 
 implementation
 
 uses
   Winapi.Windows, System.Classes, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Forms, Vcl.Graphics, Vcl.Dialogs,
-  Vcl.Controls, Vcl.ExtCtrls, Vcl.StdCtrls, DesignIntf, DesignEditors,
-  MotionCore, MotionTimeline, MotionCurveEditor;
+  Vcl.Controls, Vcl.ExtCtrls, Vcl.StdCtrls,
+  MotionCore, MotionCurveEditor;
 
 const
   LabelWidth = 148;
@@ -80,13 +82,6 @@ type
     procedure Setup(Line: TMotionTimeline);
   public
     destructor Destroy; override;
-  end;
-
-  TMotionComponentEditor = class(TComponentEditor)
-    procedure Edit; override;
-    function GetVerbCount: Integer; override;
-    function GetVerb(Index: Integer): string; override;
-    procedure ExecuteVerb(Index: Integer); override;
   end;
 
 constructor TEditState.Create;
@@ -238,6 +233,8 @@ begin
   Rows.Align := alRight;
   Grid := Surface(Panel, PaintGrid);
   Stage := Surface(Self, PaintStage);
+  Grid.Name := 'FrameGrid';
+  Stage.Name := 'MotionStage';
   Grid.ShowHint := True;
   Grid.Hint := 'Shift+drag selects keys. Drag a key to move, Ctrl+drag to copy. Ctrl+C/X/V edits key blocks.';
   Scroll.OnChange := RefreshPaint;
@@ -961,45 +958,22 @@ begin
   end;
 end;
 
-procedure TMotionComponentEditor.Edit;
+function EditMotionTimeline(Line: TMotionTimeline): Boolean;
 var
   W: TMotionWindow;
-  Line: TMotionTimeline;
 begin
-  Line := Component as TMotionTimeline;
   W := TMotionWindow.CreateNew(nil);
   try
     W.Setup(Line);
-    if W.ShowModal = mrOk then
+    Result := W.ShowModal = mrOk;
+    if Result then
     begin
       Line.Tracks := W.Doc.Tracks;
       Line.FrameCount := W.Doc.Duration;
-      Designer.Modified;
     end;
   finally
     W.Free;
   end;
-end;
-
-function TMotionComponentEditor.GetVerbCount: Integer;
-begin
-  Result := 1;
-end;
-
-function TMotionComponentEditor.GetVerb(Index: Integer): string;
-begin
-  Result := 'Edit motion timeline...';
-end;
-
-procedure TMotionComponentEditor.ExecuteVerb(Index: Integer);
-begin
-  Edit;
-end;
-
-procedure Register;
-begin
-  RegisterComponents('xComponent', [TMotionTimeline]);
-  RegisterComponentEditor(TMotionTimeline, TMotionComponentEditor);
 end;
 
 end.

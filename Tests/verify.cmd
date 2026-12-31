@@ -6,6 +6,8 @@ dcc32 -B -Q -Ebuild -N0build Tests\MotionTests.dpr || goto fail
 build\MotionTests.exe || goto fail
 dcc32 -B -Q -Ebuild -N0build Tests\MotionFMXTests.dpr || goto fail
 build\MotionFMXTests.exe || goto fail
+dcc32 -B -Q -Ebuild -N0build Tests\MotionHarness.dpr || goto fail
+build\MotionHarness.exe -test || goto fail
 dcc32 -B -Q -Ebuild -N0build Demo\MotionBall.dpr || goto fail
 msbuild TimeLinePlugin.dproj /t:Build /p:Config=Debug /p:Platform=Win32 || goto fail
 popd

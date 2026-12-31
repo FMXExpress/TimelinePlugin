@@ -125,3 +125,36 @@ draft and never invokes application event handlers during scrubbing.
 To regression-test the original editor, open the original demo, switch between
 two timelines, scrub past both edges, cancel a deletion, confirm a deletion
 on a disposable copy, then delete the selected timeline and close the form.
+
+## Standalone editor harness
+
+Build Tests/MotionHarness.dpr as a Windows console application and run it
+without arguments to try the editor on a disposable two-track animation.
+The harness and IDE share EditMotionTimeline, including the actual VCL form,
+preview, curve dialog, event handlers and draft commit logic. Only
+MotionRegistration uses the Delphi component editor API for this editor.
+
+On Windows, Tests/verify.cmd includes the harness in its Win32 checks.
+For a Win64 build, use a RAD Studio command prompt at the repository root.
+
+```bat
+if not exist build mkdir build
+dcc64 -B -Ebuild -N0build Tests\MotionTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionFMXTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionHarness.dpr
+build\MotionHarness.exe -test -capture
+```
+
+The automated mode clicks buttons and invokes the real keyboard and pointer
+handlers. It checks Cancel, locked edits, key creation, pose dragging,
+retiming, undo/redo, blank keys, custom easing and Apply. Optional -capture
+writes timeline.bmp and curve.bmp in the working directory. A passing run
+prints PASS and exits with code 0. Use a desktop session.
+
+On Linux, copy the three Win64 executables into build and run
+`bash Tests/run-wine.sh build`. Set WINE to the path of your Wine launcher
+if necessary. Without DISPLAY the script uses xvfb-run (requires Xvfb and
+xauth). Wine needs local Unix socket support. Use a dedicated Wine prefix.
+
+The harness doesn't verify physical input routing, IDE docking, Object
+Inspector notifications or IDE persistence. Test those in RAD Studio.
