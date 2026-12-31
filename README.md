@@ -50,6 +50,29 @@ the authored keys in that range. No extra keys are sampled at the edges.
 A collision on any track blocks the entire edit. Extend the document or add
 tracks before pasting beyond its bounds.
 
+## Tracks and custom easing
+
+Click a track name to select the row. Rename changes the track caption without
+renaming the control. Move up/down changes the timeline row order only. FMX
+still owns the form's stacking order. Lock protects keys from editing, moving,
+pasting and deletion. A selection spanning a locked row blocks the whole write.
+You can still copy from locked tracks or toggle their visibility.
+
+Hide affects both preview and runtime. On evaluation it hides the bound
+control without deleting keys. Show restores its keyed visibility on the next
+evaluation. Empty tracks leave controls alone. Changes participate in editor
+undo and are stored in the form on Apply.
+
+For a custom tween, select a span between two visible keys, click **Edit
+curve**, then drag the two handles or choose a preset. The horizontal axis
+is elapsed time and the vertical axis is progress. Both are bounded to 0..1.
+Apply the curve, preview with Enter, then Apply the timeline. The curve
+belongs to the starting key and travels with it during copy and retiming.
+
+The reader accepts MotionKeys versions 1 and 2. Tracks with custom easing
+require version 2. Tracks using only built-in easing still write version 1.
+Upgrade the runtime and design package together before saving custom curves.
+
 ## Runtime
 
 The editor numbers frames starting at 1. The API starts at 0. MotionKeys is a

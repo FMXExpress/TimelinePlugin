@@ -123,6 +123,7 @@
         </DelphiCompile>
         <DCCReference Include="TimeLineComponent\MotionCore.pas"/>
         <DCCReference Include="TimeLineComponent\MotionTimeline.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionCurveEditor.pas"/>
         <DCCReference Include="TimeLineComponent\MotionEditor.pas"/>
         <DCCReference Include="Container\FMXContainer.pas"/>
         <DCCReference Include="designide.dcp"/>

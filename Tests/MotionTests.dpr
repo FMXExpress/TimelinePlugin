@@ -87,6 +87,100 @@ begin
   end;
 end;
 
+procedure TestCustomCurve;
+var
+  A: TMotionChannel;
+  Rows: TMotionChannels;
+  Block: TMotionBlock;
+  Curve: TMotionCurve;
+  S: TMemoryStream;
+  W: TWriter;
+  R: TReader;
+  procedure Reload;
+  begin
+    S.Position := 0;
+    R := TReader.Create(S, 1024);
+    try
+      A.ReadKeys(R);
+    finally
+      R.Free;
+    end;
+  end;
+begin
+  A := TMotionChannel.Create;
+  S := TMemoryStream.Create;
+  try
+    Curve := TMotionCurve.Standard;
+    Check(Curve.IsValid and (Curve.Evaluate(0) = 0) and (Curve.Evaluate(1) = 1),
+      'custom endpoints');
+    Curve.X1 := 1;
+    Curve.X2 := 0;
+    Curve.Y1 := 0;
+    Curve.Y2 := 1;
+    Check(Abs(Curve.Evaluate(0.5) - 0.5) < 0.00001, 'flat time derivative');
+    Curve.X1 := 0;
+    // x(u) = u^3. At time 1/8 the curve parameter is 1/2.
+    A.PutCustom(0, TMotionPose.AtXY(0, 0), Curve);
+    A.Put(8, TMotionPose.AtXY(100, 100), meHold);
+    Check(Abs(A.Sample(1).X - 50) < 0.0001, 'solve curve time coordinate');
+    A.Put(0, TMotionPose.AtXY(0, 2), meCustom);
+    A.Put(4, A.Sample(4), meCustom);
+    Check((A[0].Curve.X1 = 0) and (A[1].Curve.X2 = 0), 'retain and inherit curve');
+    A.Remove(4);
+    Curve.Y1 := -1;
+    try
+      A.PutCustom(0, TMotionPose.AtXY(4, 4), Curve);
+      Check(False, 'out-of-bounds control point accepted');
+    except
+      on ERangeError do ;
+    end;
+    Check(A.Sample(0).Y = 2, 'invalid curve kept original pose');
+    SetLength(Rows, 1);
+    Rows[0] := A;
+    Block := TMotionBlock.Create(Rows, 0, 8);
+    try
+      Check(Block.Place(Rows, 16, 32), 'duplicate custom tween');
+      Check(Block.Place(Rows, 18, 32, 16), 'move custom tween');
+      Check(Abs(A.Sample(19).X - 50) < 0.0001, 'custom easing after move');
+    finally
+      Block.Free;
+    end;
+    W := TWriter.Create(S, 1024);
+    try
+      A.WriteKeys(W);
+    finally
+      W.Free;
+    end;
+    Reload;
+    Check((A.Count = 4) and (A[2].Ease = meCustom) and (A[3].Ease = meHold)
+      and (Abs(A.Sample(19).X - 50) < 0.0001), 'mixed version 2 stream');
+    S.Clear;
+    W := TWriter.Create(S, 1024);
+    try
+      W.WriteListBegin;
+      W.WriteInteger(1);
+      W.WriteInteger(5);
+      W.WriteInteger(4);
+      W.WriteBoolean(True);
+      W.WriteFloat(12);
+      W.WriteFloat(34);
+      W.WriteFloat(0);
+      W.WriteFloat(1);
+      W.WriteFloat(1);
+      W.WriteFloat(1);
+      W.WriteListEnd;
+    finally
+      W.Free;
+    end;
+    Reload;
+    Check((A.Count = 1) and (A[0].Ease = meInOut) and (A.Sample(5).Y = 34),
+      'version 1 stream compatibility');
+  finally
+    S.Free;
+    A.Free;
+  end;
+end;
+
 procedure Run;
 var
   A, B: TMotionChannel;
@@ -163,6 +257,7 @@ end;
 begin
   try
     TestKeyBlocks;
+    TestCustomCurve;
     Run;
     Writeln('PASS MotionTests');
   except

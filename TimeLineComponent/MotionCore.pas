@@ -9,7 +9,14 @@ const
   MaxMotionFrames = 1000000;
 
 type
-  TMotionEase = (meHold, meLinear, meIn, meOut, meInOut);
+  TMotionEase = (meHold, meLinear, meIn, meOut, meInOut, meCustom);
+
+  TMotionCurve = record
+    X1, Y1, X2, Y2: Single;
+    class function Standard: TMotionCurve; static;
+    function IsValid: Boolean;
+    function Evaluate(Time: Double): Double;
+  end;
 
   TMotionPose = record
     X, Y, Angle, ScaleX, ScaleY, Opacity: Single;
@@ -20,6 +27,7 @@ type
   TMotionKey = record
     Frame: Integer;
     Pose: TMotionPose;
+    Curve: TMotionCurve;
     Ease: TMotionEase; // outgoing span, ending immediately before the next key
   end;
 
@@ -28,6 +36,7 @@ type
     FKeys: TList<TMotionKey>;
     function GetKey(Index: Integer): TMotionKey;
     function GetCount: Integer;
+    procedure StoreKey(const K: TMotionKey; Index: Integer);
   public
     constructor Create;
     destructor Destroy; override;
@@ -35,6 +44,7 @@ type
     function Find(Frame: Integer): Integer;
     function Sample(Frame: Integer): TMotionPose;
     procedure Put(Frame: Integer; const Pose: TMotionPose; Ease: TMotionEase);
+    procedure PutCustom(Frame: Integer; const Pose: TMotionPose; const Curve: TMotionCurve);
     function HasKey(Frame: Integer): Boolean;
     procedure DeleteRange(First, Last: Integer);
     procedure Remove(Frame: Integer);
@@ -64,6 +74,48 @@ type
   end;
 
 implementation
+
+class function TMotionCurve.Standard: TMotionCurve;
+begin
+  Result.X1 := 0.25;
+  Result.Y1 := 0.1;
+  Result.X2 := 0.25;
+  Result.Y2 := 1;
+end;
+
+function TMotionCurve.IsValid: Boolean;
+begin
+  Result := (X1 >= 0) and (X1 <= 1) and (X2 >= 0) and (X2 <= 1) and
+    (Y1 >= 0) and (Y1 <= 1) and (Y2 >= 0) and (Y2 <= 1);
+end;
+
+function TMotionCurve.Evaluate(Time: Double): Double;
+var
+  Lo, Hi, U, X: Double;
+  I: Integer;
+  function Cubic(A, B: Double): Double;
+  var
+    V: Double;
+  begin
+    V := 1 - U;
+    Result := U * (3 * V * (V * A + U * B) + U * U);
+  end;
+begin
+  if Time <= 0 then Exit(0);
+  if Time >= 1 then Exit(1);
+  // Solve x(u) = time before evaluating y(u). Bisection also handles
+  // horizontal time derivatives, e.g. X1 = 1 and X2 = 0 at the midpoint.
+  Lo := 0;
+  Hi := 1;
+  for I := 1 to 28 do
+  begin
+    U := (Lo + Hi) * 0.5;
+    X := Cubic(X1, X2);
+    if X = Time then Break;
+    if X < Time then Lo := U else Hi := U;
+  end;
+  Result := Cubic(Y1, Y2);
+end;
 
 constructor TMotionBlock.Create(const Sources: TMotionChannels; First, Last: Integer);
 var
@@ -140,7 +192,9 @@ begin
   begin
     if MovingFrom >= 0 then
       Dest[R].DeleteRange(MovingFrom, MovingFrom + Width - 1);
-    for K in FRows[R] do Dest[R].Put(Start + K.Frame, K.Pose, K.Ease);
+    for K in FRows[R] do
+      if K.Ease = meCustom then Dest[R].PutCustom(Start + K.Frame, K.Pose, K.Curve)
+      else Dest[R].Put(Start + K.Frame, K.Pose, K.Ease);
   end;
 end;
 
@@ -230,6 +284,7 @@ begin
     meIn: T := T * T;
     meOut: T := T * (2 - T);
     meInOut: T := T * T * (3 - 2 * T);
+    meCustom: T := A.Curve.Evaluate(T);
   end;
   Result.X := Mix(A.Pose.X, B.Pose.X);
   Result.Y := Mix(A.Pose.Y, B.Pose.Y);
@@ -244,14 +299,35 @@ var
   I: Integer;
   K: TMotionKey;
 begin
-  if (Frame < 0) or (Frame >= MaxMotionFrames) then
-    raise ERangeError.Create('Frame outside timeline');
   K.Frame := Frame;
   K.Pose := Pose;
   K.Ease := Ease;
   I := Find(Frame);
-  if (I >= 0) and (FKeys[I].Frame = Frame) then FKeys[I] := K
-  else FKeys.Insert(I + 1, K);
+  if (Ease = meCustom) and (I >= 0) and (FKeys[I].Ease = meCustom) then
+    K.Curve := FKeys[I].Curve
+  else K.Curve := TMotionCurve.Standard;
+  StoreKey(K, I);
+end;
+
+procedure TMotionChannel.PutCustom(Frame: Integer; const Pose: TMotionPose;
+  const Curve: TMotionCurve);
+var
+  K: TMotionKey;
+begin
+  if not Curve.IsValid then raise ERangeError.Create('Curve coordinates must be in 0..1');
+  K.Frame := Frame;
+  K.Pose := Pose;
+  K.Ease := meCustom;
+  K.Curve := Curve;
+  StoreKey(K, Find(Frame));
+end;
+
+procedure TMotionChannel.StoreKey(const K: TMotionKey; Index: Integer);
+begin
+  if (K.Frame < 0) or (K.Frame >= MaxMotionFrames) then
+    raise ERangeError.Create('Frame outside timeline');
+  if (Index >= 0) and (FKeys[Index].Frame = K.Frame) then FKeys[Index] := K
+  else FKeys.Insert(Index + 1, K);
 end;
 
 function TMotionChannel.HasKey(Frame: Integer): Boolean;
@@ -300,9 +376,17 @@ end;
 procedure TMotionChannel.WriteKeys(Writer: TWriter);
 var
   K: TMotionKey;
+  Version: Integer;
 begin
+  Version := 1;
+  for K in FKeys do
+    if K.Ease = meCustom then
+    begin
+      Version := 2;
+      Break;
+    end;
   Writer.WriteListBegin;
-  Writer.WriteInteger(1);
+  Writer.WriteInteger(Version);
   for K in FKeys do
   begin
     Writer.WriteInteger(K.Frame);
@@ -314,23 +398,33 @@ begin
     Writer.WriteFloat(K.Pose.ScaleX);
     Writer.WriteFloat(K.Pose.ScaleY);
     Writer.WriteFloat(K.Pose.Opacity);
+    if K.Ease = meCustom then
+    begin
+      Writer.WriteFloat(K.Curve.X1);
+      Writer.WriteFloat(K.Curve.Y1);
+      Writer.WriteFloat(K.Curve.X2);
+      Writer.WriteFloat(K.Curve.Y2);
+    end;
   end;
   Writer.WriteListEnd;
 end;
 
 procedure TMotionChannel.ReadKeys(Reader: TReader);
 var
-  F, E: Integer;
+  F, E, Version: Integer;
+  Curve: TMotionCurve;
   P: TMotionPose;
 begin
   Reader.ReadListBegin;
-  if Reader.ReadInteger <> 1 then raise EReadError.Create('Unknown motion version');
+  Version := Reader.ReadInteger;
+  if (Version <> 1) and (Version <> 2) then raise EReadError.Create('Unknown motion version');
   FKeys.Clear;
   while not Reader.EndOfList do
   begin
     F := Reader.ReadInteger;
     E := Reader.ReadInteger;
-    if (E < 0) or (E > Ord(High(TMotionEase))) then
+    if (E < 0) or (E > Ord(High(TMotionEase))) or
+       ((Version = 1) and (E = Ord(meCustom))) then
       raise EReadError.Create('Invalid easing');
     P.Visible := Reader.ReadBoolean;
     P.X := Reader.ReadFloat;
@@ -339,7 +433,16 @@ begin
     P.ScaleX := Reader.ReadFloat;
     P.ScaleY := Reader.ReadFloat;
     P.Opacity := Reader.ReadFloat;
-    Put(F, P, TMotionEase(E));
+    if E = Ord(meCustom) then
+    begin
+      Curve.X1 := Reader.ReadFloat;
+      Curve.Y1 := Reader.ReadFloat;
+      Curve.X2 := Reader.ReadFloat;
+      Curve.Y2 := Reader.ReadFloat;
+      if not Curve.IsValid then raise EReadError.Create('Invalid curve');
+      PutCustom(F, P, Curve);
+    end
+    else Put(F, P, TMotionEase(E));
   end;
   Reader.ReadListEnd;
 end;

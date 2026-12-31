@@ -38,6 +38,7 @@ requires
 
 contains
   FMXContainer in 'Container\FMXContainer.pas',
+  MotionCurveEditor in 'TimeLineComponent\MotionCurveEditor.pas',
   MotionEditor in 'TimeLineComponent\MotionEditor.pas',
   MotionTimeline in 'TimeLineComponent\MotionTimeline.pas',
   MotionCore in 'TimeLineComponent\MotionCore.pas',

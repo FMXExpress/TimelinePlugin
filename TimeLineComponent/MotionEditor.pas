@@ -10,14 +10,14 @@ uses
   Winapi.Windows, System.Classes, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Forms, Vcl.Graphics, Vcl.Dialogs,
   Vcl.Controls, Vcl.ExtCtrls, Vcl.StdCtrls, DesignIntf, DesignEditors,
-  MotionCore, MotionTimeline;
+  MotionCore, MotionTimeline, MotionCurveEditor;
 
 const
   LabelWidth = 148;
   RowHeight = 26;
 
   EaseNames: array[TMotionEase] of string =
-    ('Hold', 'Linear', 'Ease in', 'Ease out', 'Ease in/out');
+    ('Hold', 'Linear', 'Ease in', 'Ease out', 'Ease in/out', 'Custom...');
 
 type
   TPreviewAccess = class(TMotionTarget);
@@ -60,6 +60,8 @@ type
     procedure SingleCell;
     procedure EditKeys(ID: Integer);
     procedure DropKeys;
+    function Editable(First, N: Integer): Boolean;
+    procedure CustomEase;
     function Selected: TMotionTrack;
     function CurrentEase: TMotionEase;
     procedure SaveStep;
@@ -201,6 +203,14 @@ begin
   Button(Bar,734,62,7,'Redo');
   Button(Bar,800,72,8,'Play / II');
   Button(Bar,876,88,9,'Drop track');
+  Bar := Strip(alTop, 40);
+  Bar.Top := 40;
+  Button(Bar,8,110,17,'Rename track');
+  Button(Bar,122,86,18,'Lock / free');
+  Button(Bar,212,94,19,'Hide / show');
+  Button(Bar,310,84,20,'Move up');
+  Button(Bar,398,88,21,'Move down');
+  Button(Bar,490,110,22,'Edit curve...');
   Footer := Strip(alBottom, 40);
   Status := TLabel.Create(Self);
   Status.Parent := Footer;
@@ -271,6 +281,49 @@ begin
   KeyArea := Rect(Doc.Frame, Doc.Row, Doc.Frame + 1, Doc.Row + 1);
 end;
 
+function TMotionWindow.Editable(First, N: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if (First < 0) or (First + N > Doc.Tracks.Count) then
+  begin
+    Status.Caption := 'Not enough destination tracks.';
+    Exit;
+  end;
+  for I := First to First + N - 1 do
+    if Doc.Tracks[I].Locked then
+    begin
+      Status.Caption := 'Unlock the track before editing.';
+      Exit;
+    end;
+  Result := True;
+end;
+
+procedure TMotionWindow.CustomEase;
+var
+  I: Integer;
+  K: TMotionKey;
+  Curve: TMotionCurve;
+begin
+  Timer.Enabled := False;
+  if Selected = nil then Exit;
+  Easing.ItemIndex := Ord(CurrentEase);
+  if not Editable(Doc.Row, 1) then Exit;
+  I := Selected.Channel.Find(Doc.Frame);
+  if I < 0 then
+  begin
+    Status.Caption := 'Select a key or span first.';
+    Exit;
+  end;
+  K := Selected.Channel[I];
+  if K.Ease = meCustom then Curve := K.Curve else Curve := TMotionCurve.Standard;
+  if not EditMotionCurve(Curve) then Exit;
+  SaveStep;
+  Selected.Channel.PutCustom(K.Frame, K.Pose, Curve);
+  RefreshView;
+end;
+
 procedure TMotionWindow.EditKeys(ID: Integer);
 var
   A: TMotionChannels;
@@ -281,6 +334,7 @@ begin
   if ID = 13 then
   begin
     if Clip = nil then Exit;
+    if not Editable(Doc.Row, Clip.Height) then Exit;
     A := Channels(Doc.Row, Clip.Height);
     if not Clip.CanPlace(A, Doc.Frame, Doc.Duration) then
     begin
@@ -294,6 +348,7 @@ begin
   else
   begin
     A := Channels(KeyArea.Top, KeyArea.Height);
+    if (ID <> 11) and not Editable(KeyArea.Top, KeyArea.Height) then Exit;
     Block := TMotionBlock.Create(A, KeyArea.Left, KeyArea.Right - 1);
     try
       if Block.Count = 0 then Exit;
@@ -369,6 +424,7 @@ begin
     Scroll.Position := Max(0, Doc.Frame - N div 2);
   if (Doc.Row < Rows.Position) or (Doc.Row >= Rows.Position + Grid.Height div RowHeight - 1) then
     Rows.Position := Doc.Row;
+  Easing.Enabled := (Selected <> nil) and not Selected.Locked and (Selected.Channel.Find(Doc.Frame) >= 0);
   Easing.ItemIndex := Ord(CurrentEase);
   Status.Caption := Format('Frame %d / %d     %d fps     %.2f s     Shift+drag selects keys',
     [Doc.Frame + 1, Doc.Duration, FPS, Doc.Frame / FPS]);
@@ -381,6 +437,8 @@ var
   T: TMotionTrack;
   P: TMotionPose;
   Values: TArray<string>;
+  NewName: string;
+  Dest: Integer;
 begin
   ID := TComponent(Sender).Tag;
   if ID in [5,11,12,13] then
@@ -404,7 +462,8 @@ begin
   end;
   Timer.Enabled := False;
   T := Selected;
-  if (T = nil) and (ID in [2,3,4,5,9,10]) then Exit;
+  if (T = nil) and (ID in [2,3,4,5,9,10,17..22]) then Exit;
+  if (ID in [2,3,4,9,10,17,20,21]) and not Editable(Doc.Row, 1) then Exit;
   case ID of
     1: begin
       if Targets.ItemIndex < 0 then Exit;
@@ -424,6 +483,33 @@ begin
       if not P.Visible then P := T.Capture;
       P.Visible := ID = 3;
       T.Channel.Put(Doc.Frame, P, CurrentEase);
+    end;
+    17: begin
+      NewName := T.TrackName;
+      if not InputQuery('Rename track', 'Track name (empty uses component name)', NewName) then Exit;
+      if Trim(NewName) = T.TrackName then Exit;
+      SaveStep;
+      T.TrackName := Trim(NewName);
+    end;
+    18: begin
+      SaveStep;
+      T.Locked := not T.Locked;
+    end;
+    19: begin
+      SaveStep;
+      T.Hidden := not T.Hidden;
+    end;
+    20,21: begin
+      if ID = 20 then Dest := Doc.Row - 1 else Dest := Doc.Row + 1;
+      if (Dest < 0) or (Dest >= Doc.Tracks.Count) then Exit;
+      if not Editable(Dest, 1) then Exit;
+      SaveStep;
+      T.Index := Dest;
+      Doc.Row := Dest;
+    end;
+    22: begin
+      CustomEase;
+      Exit;
     end;
     6: Restore(UndoList, RedoList);
     7: Restore(RedoList, UndoList);
@@ -460,6 +546,17 @@ var
   K: TMotionKey;
 begin
   if (Selected = nil) or (Easing.ItemIndex < 0) then Exit;
+  Timer.Enabled := False;
+  if not Editable(Doc.Row, 1) then
+  begin
+    Easing.ItemIndex := Ord(CurrentEase);
+    Exit;
+  end;
+  if Easing.ItemIndex = Ord(meCustom) then
+  begin
+    CustomEase;
+    Exit;
+  end;
   I := Selected.Channel.Find(Doc.Frame);
   if I < 0 then Exit;
   SaveStep;
@@ -540,8 +637,9 @@ begin
     Y := (I - Rows.Position + 1) * RowHeight;
     C.Brush.Color := $403831;
     if I = Doc.Row then C.Brush.Color := $946031;
-    Title := '(unbound)';
-    if Assigned(Doc.Tracks[I].Target) then Title := Doc.Tracks[I].Target.Name;
+    Title := Doc.Tracks[I].DisplayName;
+    if Doc.Tracks[I].Hidden then Title := '[off] ' + Title;
+    if Doc.Tracks[I].Locked then Title := '[lock] ' + Title;
     C.TextRect(Rect(0,Y,LabelWidth-1,Y+RowHeight-1), 8, Y+5, Title);
     A := Doc.Tracks[I].Channel;
     K := A.Find(First);
@@ -603,7 +701,7 @@ var
     for Row := 0 to Doc.Tracks.Count - 1 do
     begin
       T := Doc.Tracks[Row];
-      if T.Target = nil then Continue;
+      if T.Hidden or (T.Target = nil) then Continue;
       A := T.Channel;
       for J := 0 to A.Count - 1 do
       begin
@@ -661,6 +759,7 @@ var
     end;
   begin
     if (Frame < 0) or (Frame >= Doc.Duration) then Exit;
+    if Doc.Tracks[Index].Hidden then Exit;
     Target := Doc.Tracks[Index].Target;
     if Target = nil then Exit;
     P := Doc.Tracks[Index].Channel.Sample(Frame);
@@ -747,6 +846,11 @@ begin
       Doc.Frame := F;
       if Selected.Channel.HasKey(F) then
       begin
+        if not Editable(KeyArea.Top, KeyArea.Height) then
+        begin
+          RefreshPaint(nil);
+          Exit;
+        end;
         Pending := TMotionBlock.Create(Channels(KeyArea.Top, KeyArea.Height),
           KeyArea.Left, KeyArea.Right - 1);
         GrabFrame := F;
@@ -769,6 +873,7 @@ begin
   end
   else if (Selected <> nil) and (Selected.Target <> nil) and (Zoom > 0) then
   begin
+    if Selected.Hidden or not Editable(Doc.Row, 1) then Exit;
     StartPose := Selected.Channel.Sample(Doc.Frame);
     if not StartPose.Visible then Exit;
     Origin := Point(X,Y);

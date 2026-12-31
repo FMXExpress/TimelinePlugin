@@ -14,6 +14,8 @@ type
   private
     FChannel: TMotionChannel;
     FTarget: TControl;
+    FTrackName: string;
+    FLocked, FHidden: Boolean;
     procedure SetTarget(Value: TControl);
   protected
     procedure DefineProperties(Filer: TFiler); override;
@@ -27,6 +29,9 @@ type
     property Channel: TMotionChannel read FChannel;
   published
     property Target: TControl read FTarget write SetTarget;
+    property TrackName: string read FTrackName write FTrackName;
+    property Locked: Boolean read FLocked write FLocked default False;
+    property Hidden: Boolean read FHidden write FHidden default False;
   end;
 
   TMotionTracks = class(TOwnedCollection)
@@ -109,6 +114,9 @@ procedure TMotionTrack.Assign(Source: TPersistent);
 begin
   if Source is TMotionTrack then
   begin
+    TrackName := TMotionTrack(Source).TrackName;
+    Locked := TMotionTrack(Source).Locked;
+    Hidden := TMotionTrack(Source).Hidden;
     Target := TMotionTrack(Source).Target;
     FChannel.Assign(TMotionTrack(Source).Channel);
   end
@@ -117,7 +125,9 @@ end;
 
 function TMotionTrack.GetDisplayName: string;
 begin
-  if Assigned(FTarget) then Result := FTarget.Name else Result := inherited;
+  Result := Trim(FTrackName);
+  if (Result = '') and Assigned(FTarget) then Result := FTarget.Name;
+  if Result = '' then Result := inherited;
 end;
 
 procedure TMotionTrack.SetTarget(Value: TControl);
@@ -150,6 +160,12 @@ var
   P: TMotionPose;
 begin
   if (FTarget = nil) or (Channel.Count = 0) then Exit;
+  // Muting leaves the authored poses intact. Locked only affects editing.
+  if FHidden then
+  begin
+    if FTarget.Visible then FTarget.Visible := False;
+    Exit;
+  end;
   P := Channel.Sample(Frame);
   if P.Visible then
   begin

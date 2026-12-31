@@ -25,9 +25,17 @@ begin
   try
     Source.FrameLabels.Add('Intro=0');
     Source.FrameLabels.Add('End pose = 119');
+    with TMotionTrack(Source.Tracks.Add) do
+    begin
+      TrackName := 'Muted layer';
+      Locked := True;
+      Hidden := True;
+    end;
     Data.WriteComponent(Source);
     Data.Position := 0;
     Data.ReadComponent(Restored);
+    Check((Restored.Tracks[0].TrackName = 'Muted layer') and
+      Restored.Tracks[0].Locked and Restored.Tracks[0].Hidden, 'streamed track metadata');
     Check(Restored.TryGetLabelFrame(' END POSE ', Frame), 'streamed frame label');
     Check(Frame = 119, 'last frame label');
     Restored.GotoAndPlay('intro');
@@ -75,6 +83,8 @@ begin
     Check(M.Tracks.Count = 2, 'expected two streamed tracks');
     Check(M.Tracks[1].Target = Form.Ball, 'component reference');
     Check(M.Tracks[1].Channel.Count = 5, 'ball key count');
+    Check((M.Tracks[1].DisplayName = Form.Ball.Name) and
+      not M.Tracks[1].Locked and not M.Tracks[1].Hidden, 'track defaults');
     M.Seek(15);
     Check((Form.Ball.Position.X = 110) and (Form.Ball.Position.Y = 87), 'ease in');
     M.FrameLabels.Add('Contact=30');
@@ -87,10 +97,20 @@ begin
     Check(Form.Ball.Position.X = 48, 'loop seam');
     Saved := TMotionTracks.Create(nil);
     try
+      M.Tracks[1].TrackName := 'Hero';
+      M.Tracks[1].Locked := True;
+      M.Tracks[1].Hidden := True;
       Saved.Assign(M.Tracks);
       M.Tracks[1].Channel.Remove(30);
       M.Tracks := Saved;
       Check(M.Tracks[1].Channel.Count = 5, 'editor copy');
+      Check((M.Tracks[1].DisplayName = 'Hero') and M.Tracks[1].Locked and
+        M.Tracks[1].Hidden, 'editor metadata copy');
+      M.Seek(15);
+      Check(not Form.Ball.Visible and Form.FloorLine.Visible, 'mute only selected track');
+      M.Tracks[1].Hidden := False;
+      M.Seek(15);
+      Check(Form.Ball.Visible and (Form.Ball.Position.X = 110), 'locked track still plays');
     finally
       Saved.Free;
     end;
