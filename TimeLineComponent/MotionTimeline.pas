@@ -18,7 +18,12 @@ type
     FSourceTimeline: TMotionTimeline;
     FSourceTrackName: string;
     FTrackName, FFolder: string;
-    FLocked, FHidden: Boolean;
+    FLocked, FHidden, FMask, FGuide: Boolean;
+    FAppliedMask, FAppliedGuide, FSavedClip, FSavedVisible: Boolean;
+    procedure RestoreLayer;
+    procedure SetMask(Value: Boolean);
+    procedure SetGuide(Value: Boolean);
+    procedure SetTrackName(const Value: string);
     procedure SetTarget(Value: TControl);
     procedure SetSourceTimeline(Value: TMotionTimeline);
   protected
@@ -37,16 +42,23 @@ type
     property SourceTrackName: string read FSourceTrackName write FSourceTrackName;
     property Target: TControl read FTarget write SetTarget;
     property Folder: string read FFolder write FFolder;
-    property TrackName: string read FTrackName write FTrackName;
+    property TrackName: string read FTrackName write SetTrackName;
+    property Guide: Boolean read FGuide write SetGuide default False;
+    property Mask: Boolean read FMask write SetMask default False;
     property Locked: Boolean read FLocked write FLocked default False;
     property Hidden: Boolean read FHidden write FHidden default False;
   end;
 
   TMotionTracks = class(TOwnedCollection)
   private
+    FNames: TDictionary<string, TMotionTrack>;
+    function NamedTrack(const Name: string): TMotionTrack;
     function Track(Index: Integer): TMotionTrack;
+  protected
+    procedure Notify(Item: TCollectionItem; Action: TCollectionNotification); override;
   public
     constructor Create(AOwner: TPersistent);
+    destructor Destroy; override;
     function Bind(Control: TControl): TMotionTrack;
     property Items[Index: Integer]: TMotionTrack read Track; default;
   end;
@@ -126,6 +138,7 @@ end;
 
 destructor TMotionTrack.Destroy;
 begin
+  RestoreLayer;
   if Assigned(FSourceTimeline) then FSourceTimeline.FSourceUsers.Remove(Self);
   FChannel.Free;
   inherited;
@@ -148,6 +161,8 @@ begin
     TrackName := TMotionTrack(Source).TrackName;
     Locked := TMotionTrack(Source).Locked;
     Hidden := TMotionTrack(Source).Hidden;
+    Guide := TMotionTrack(Source).Guide;
+    Mask := TMotionTrack(Source).Mask;
     Target := TMotionTrack(Source).Target;
     FChannel.Assign(TMotionTrack(Source).Channel);
   end
@@ -161,12 +176,52 @@ begin
   if Result = '' then Result := inherited;
 end;
 
+procedure TMotionTrack.RestoreLayer;
+begin
+  if (FAppliedMask or FAppliedGuide) and Assigned(FTarget) and
+     not (csDestroying in FTarget.ComponentState) then
+  begin
+    if FAppliedMask then TTransformAccess(FTarget).ClipChildren := FSavedClip;
+    if FAppliedGuide then FTarget.Visible := FSavedVisible;
+  end;
+  FAppliedMask := False;
+  FAppliedGuide := False;
+end;
+
+procedure TMotionTrack.SetGuide(Value: Boolean);
+begin
+  if Value = FGuide then Exit;
+  RestoreLayer;
+  FGuide := Value;
+  if Value then FMask := False;
+  Changed(False);
+end;
+
+procedure TMotionTrack.SetMask(Value: Boolean);
+begin
+  if Value = FMask then Exit;
+  RestoreLayer;
+  FMask := Value;
+  if Value then FGuide := False;
+  Changed(False);
+end;
+
+procedure TMotionTrack.SetTrackName(const Value: string);
+begin
+  if FTrackName = Value then Exit;
+  if Collection is TMotionTracks then FreeAndNil(TMotionTracks(Collection).FNames);
+  FTrackName := Value;
+  Changed(False);
+end;
+
 procedure TMotionTrack.SetTarget(Value: TControl);
 var
   Owner: TPersistent;
 begin
   if Value = FTarget then Exit;
-  Owner := Collection.Owner;
+  RestoreLayer;
+  Owner := nil;
+  if Assigned(Collection) then Owner := Collection.Owner;
   if Assigned(Value) and (Owner is TMotionTimeline) then
     Value.FreeNotification(TMotionTimeline(Owner));
   FTarget := Value;
@@ -191,22 +246,11 @@ end;
 
 function TMotionTrack.EffectiveChannel: TMotionChannel;
 var
-  I: Integer;
-  Key: string;
-  Item, Match: TMotionTrack;
+  Match: TMotionTrack;
 begin
   Result := FChannel;
   if FSourceTimeline = nil then Exit;
-  Key := Trim(FSourceTrackName);
-  if Key = '' then Exit;
-  Match := nil;
-  for I := 0 to FSourceTimeline.Tracks.Count - 1 do
-  begin
-    Item := FSourceTimeline.Tracks[I];
-    if not SameText(Trim(Item.TrackName), Key) then Continue;
-    if Assigned(Match) then Exit;
-    Match := Item;
-  end;
+  Match := FSourceTimeline.Tracks.NamedTrack(FSourceTrackName);
   // Use the source's own keys directly. Links never recurse or take ownership.
   if Assigned(Match) and (Match <> Self) and (Match.Channel.Count > 0) then
     Result := Match.Channel;
@@ -231,6 +275,22 @@ var
   Samples: TMotionChannel;
 begin
   if FTarget = nil then Exit;
+  // The editor never calls Apply on its drafts. Change the live target
+  // only during playback and restore its prior flags on unbind or mode change.
+  if FGuide then
+  begin
+    if not FAppliedGuide then FSavedVisible := FTarget.Visible;
+    FAppliedGuide := True;
+    if FTarget.Visible then FTarget.Visible := False;
+    Exit;
+  end;
+  if FMask then
+  begin
+    if not FAppliedMask then FSavedClip := TTransformAccess(FTarget).ClipChildren;
+    FAppliedMask := True;
+    if not TTransformAccess(FTarget).ClipChildren then
+      TTransformAccess(FTarget).ClipChildren := True;
+  end;
   Samples := EffectiveChannel;
   if Samples.Count = 0 then Exit;
   // Muting leaves the authored poses intact. Locked only affects editing.
@@ -255,6 +315,49 @@ end;
 constructor TMotionTracks.Create(AOwner: TPersistent);
 begin
   inherited Create(AOwner, TMotionTrack);
+end;
+
+destructor TMotionTracks.Destroy;
+begin
+  FreeAndNil(FNames);
+  inherited;
+end;
+
+procedure TMotionTracks.Notify(Item: TCollectionItem; Action: TCollectionNotification);
+begin
+  // Notify also runs inside BeginUpdate/EndUpdate. Never keep a pointer to
+  // an extracted item, even when the collection's Update callback is deferred.
+  FreeAndNil(FNames);
+  inherited;
+end;
+
+function TMotionTracks.NamedTrack(const Name: string): TMotionTrack;
+var
+  I: Integer;
+  Key: string;
+  Index: TDictionary<string, TMotionTrack>;
+begin
+  Result := nil;
+  if Trim(Name) = '' then Exit;
+  if FNames = nil then
+  begin
+    Index := TDictionary<string, TMotionTrack>.Create;
+    try
+      for I := 0 to Count - 1 do
+      begin
+        Key := UpperCase(Trim(Items[I].TrackName));
+        if Key = '' then Continue;
+        // Nil marks an ambiguous name. Key data itself is never cached.
+        if Index.ContainsKey(Key) then Index[Key] := nil
+        else Index.Add(Key, Items[I]);
+      end;
+      FNames := Index;
+    except
+      Index.Free;
+      raise;
+    end;
+  end;
+  FNames.TryGetValue(UpperCase(Trim(Name)), Result);
 end;
 
 function TMotionTracks.Track(Index: Integer): TMotionTrack;

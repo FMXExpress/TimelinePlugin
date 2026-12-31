@@ -10,6 +10,8 @@ uses
   MotionPresets in '..\TimeLineComponent\MotionPresets.pas',
   MotionClips in '..\TimeLineComponent\MotionClips.pas',
   MotionLibrary in '..\TimeLineComponent\MotionLibrary.pas',
+  MotionAudio in '..\TimeLineComponent\MotionAudio.pas',
+  MotionExport in '..\TimeLineComponent\MotionExport.pas',
   MotionTimeline in '..\TimeLineComponent\MotionTimeline.pas',
   MotionCurveEditor in '..\TimeLineComponent\MotionCurveEditor.pas',
   MotionPreview in '..\TimeLineComponent\MotionPreview.pas',
@@ -57,19 +59,27 @@ procedure TestPreviewControls(Editor: Vcl.Forms.TForm; Line: TMotionTimeline);
 var
   Grid, Stage: TPaintBox;
   Solo, Onion: TCheckBox;
-  OriginalFrame, I: Integer;
+  OriginalFrame: Integer;
   Menu: TMenuItem;
-  procedure MenuAction(ID: Integer);
+  function ByTag(Parent: TMenuItem; ID: Integer): TMenuItem;
   var
     I: Integer;
   begin
-    for I := 0 to Grid.PopupMenu.Items.Count - 1 do
-      if Grid.PopupMenu.Items[I].Tag = ID then
-      begin
-        Grid.PopupMenu.Items[I].Click;
-        Exit;
-      end;
-    raise Exception.CreateFmt('Missing context command %d',[ID]);
+    if Parent.Tag = ID then Exit(Parent);
+    for I := 0 to Parent.Count - 1 do
+    begin
+      Result := ByTag(Parent.Items[I],ID);
+      if Assigned(Result) then Exit;
+    end;
+    Result := nil;
+  end;
+  procedure MenuAction(ID: Integer);
+  var
+    Item: TMenuItem;
+  begin
+    Item := ByTag(Grid.PopupMenu.Items,ID);
+    Check(Assigned(Item), Format('Missing context command %d',[ID]));
+    Item.Click;
   end;
   procedure Scrub(Frame: Integer);
   var
@@ -91,10 +101,19 @@ begin
   Check(not MotionPanelDirty(Editor), 'Folding dirtied the draft');
   MenuAction(46);
   Grid.PopupMenu.OnPopup(Grid.PopupMenu);
-  Menu := nil;
-  for I := 0 to Grid.PopupMenu.Items.Count - 1 do
-    if Grid.PopupMenu.Items[I].Count > 0 then Menu := Grid.PopupMenu.Items[I];
-  Check(Assigned(Menu) and (Menu.Count = 1), 'Named track menu missing');
+  Menu := ByTag(Grid.PopupMenu.Items,55);
+  Check(Assigned(Menu) and (Menu.Count = 1),'Symbol menu missing');
+  Menu.Items[0].Click;
+  Check(MotionPanelDirty(Editor) and (Line.Tracks[1].SourceTimeline = nil),'Symbol leaked');
+  Press(Editor,'Revert');
+  MenuAction(49);
+  MenuAction(50);
+  Check(MotionPanelDirty(Editor) and not Line.Tracks[0].Guide and not Line.Tracks[0].Mask,
+    'Layer flags leaked');
+  Press(Editor,'Revert');
+  Grid.PopupMenu.OnPopup(Grid.PopupMenu);
+  Menu := ByTag(Grid.PopupMenu.Items,54);
+  Check(Assigned(Menu) and (Menu.Count = 3), 'Named track menu missing');
   Menu.Items[0].Click;
   Check(MotionPanelDirty(Editor) and (Line.Tracks[0].SourceTimeline = nil),
     'Link must stay in draft');
@@ -344,7 +363,7 @@ procedure Main;
 var
   Owner: TComponent;
   Line: TMotionTimeline;
-  Child: TMotionTimeline;
+  Child, SymbolLine: TMotionTimeline;
   Ball, Satellite: TCircle;
   FloorLine: TRectangle;
   Track: TMotionTrack;
@@ -369,8 +388,8 @@ begin
     Track.Channel.Put(60,TMotionPose.AtXY(544,32),meIn);
     Track.Channel.Put(90,TMotionPose.AtXY(296,252),meOut);
     Track.Channel.Put(119,Track.Capture,meHold);
-    Track.Folder := 'Scene';
-    Line.Tracks.Bind(FloorLine).Folder := 'Scene';
+    Track.Folder := 'Scene/Foreground';
+    Line.Tracks.Bind(FloorLine).Folder := 'Scene/Foreground';
     Satellite := TCircle.Create(Owner);
     Satellite.Name := 'Satellite';
     Satellite.SetBounds(64,160,20,20);
@@ -384,6 +403,15 @@ begin
     Track.Channel.Put(20,TMotionPose.AtXY(500,160),meOut);
     Track.Channel.Put(39,Track.Capture,meHold);
     Child.ParentTimeline := Line;
+    SymbolLine := TMotionTimeline.Create(Owner);
+    SymbolLine.Name := 'BouncePair';
+    SymbolLine.Tracks.Assign(Line.Tracks);
+    SymbolLine.Tracks[0].Target := nil;
+    SymbolLine.Tracks[1].Target := nil;
+    SymbolLine.Tracks[0].TrackName := 'Actor';
+    SymbolLine.Tracks[1].TrackName := 'Base';
+    SymbolLine.Tracks[0].Channel.Put(30,TMotionPose.AtXY(180,140),meOut);
+    SymbolLine.Tracks[1].Channel.Put(30,TMotionPose.AtXY(32,210),meOut);
     if FindCmdLineSwitch('test',True) then
     begin
       Driver := TDriver.Create;

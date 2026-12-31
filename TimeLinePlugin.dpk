@@ -48,6 +48,8 @@ contains
   MotionPresets in 'TimeLineComponent\MotionPresets.pas',
   MotionClips in 'TimeLineComponent\MotionClips.pas',
   MotionLibrary in 'TimeLineComponent\MotionLibrary.pas',
+  MotionAudio in 'TimeLineComponent\MotionAudio.pas',
+  MotionExport in 'TimeLineComponent\MotionExport.pas',
   DockableBaseTimeLineForm in 'DockableForm\DockableBaseTimeLineForm.pas' {DockableBaseTimeLineForm},
   DockableTimeLineForm in 'DockableForm\DockableTimeLineForm.pas' {DockableTimeLineForm},
   DockableTimeLinePlugin in 'DockableForm\DockableTimeLinePlugin.pas',

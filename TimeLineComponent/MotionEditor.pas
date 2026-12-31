@@ -17,7 +17,7 @@ uses
   Winapi.Windows, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus,
-  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary;
+  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport;
 
 const
   LabelWidth = 148;
@@ -68,7 +68,8 @@ type
     Limited: Boolean;
     RangeDrag: Integer;
     FrameMenu: TPopupMenu;
-    LinkMenu: TMenuItem;
+    LinkMenu, SymbolMenu, ParentMenu, GroupMenu: TMenuItem;
+    Audio: TMotionAudio;
 
     Folded: TStringList;
     RowMap: TArray<Integer>;
@@ -98,7 +99,11 @@ type
     function Channels(First, N: Integer): TMotionChannels;
     function TrackAt(Y: Integer): Integer;
     procedure BuildRows;
-    procedure FolderAction(ID: Integer);
+    procedure FolderAction(ID: Integer; const Path: string = '');
+    procedure ParentAction(Sender: TObject);
+    procedure LinkSymbol(Sender: TObject);
+    procedure MediaAction(ID: Integer);
+    procedure StopPlayback;
     procedure PopulateLinks(Sender: TObject);
     procedure LinkTrack(Sender: TObject);
     procedure ClipAction(ID: Integer);
@@ -158,6 +163,7 @@ end;
 
 destructor TMotionWindow.Destroy;
 begin
+  FreeAndNil(Audio);
   if Assigned(Timer) then Timer.Enabled := False;
   if Assigned(MonitorTimer) then MonitorTimer.Enabled := False;
   Source := nil;
@@ -193,6 +199,8 @@ begin
         W.WriteString(T.Folder);
         W.WriteString(IntToHex(NativeUInt(T.SourceTimeline),SizeOf(Pointer)*2));
         W.WriteString(T.SourceTrackName);
+        W.WriteBoolean(T.Guide);
+        W.WriteBoolean(T.Mask);
         W.WriteBoolean(T.Hidden);
         W.WriteBoolean(T.Locked);
         T.Channel.WriteKeys(W);
@@ -252,7 +260,7 @@ begin
   if AComponent = Source then
   begin
     Source := nil;
-    Timer.Enabled := False;
+    StopPlayback;
     if Assigned(MonitorTimer) then MonitorTimer.Enabled := False;
     Enabled := False;
     FreeAndNil(Preview);
@@ -272,7 +280,7 @@ end;
 
 procedure TMotionWindow.Reload;
 begin
-  Timer.Enabled := False;
+  StopPlayback;
   FreeAndNil(Pending);
   Drag := False;
   Scrub := False;
@@ -369,7 +377,14 @@ var
     Item.Caption := Caption;
     Item.Tag := ID;
     if ID <> 0 then Item.OnClick := ActionClick;
-    FrameMenu.Items.Add(Item);
+    if Assigned(GroupMenu) then GroupMenu.Add(Item)
+    else FrameMenu.Items.Add(Item);
+  end;
+  function Group(const Title: string): TMenuItem;
+  begin
+    Result := TMenuItem.Create(FrameMenu);
+    Result.Caption := Title;
+    FrameMenu.Items.Add(Result);
   end;
   function Surface(Host: TWinControl; Draw: TNotifyEvent): TPaintBox;
   begin
@@ -539,20 +554,37 @@ begin
   Command('Mark out',30);
   Command('Full range',31);
   Command('-',0);
+  GroupMenu := Group('Animation clips');
   Command('Save animation clip...',40);
   Command('Insert from library...',41);
+  GroupMenu := nil;
   LinkMenu := TMenuItem.Create(FrameMenu);
   LinkMenu.Caption := 'Link motion from';
   FrameMenu.Items.Add(LinkMenu);
+  SymbolMenu := Group('Link symbol from');
+  LinkMenu.Tag := 54;
+  SymbolMenu.Tag := 55;
   FrameMenu.OnPopup := PopulateLinks;
   Command('Make independent (copy linked keys)',47);
   Command('Unlink (restore local keys)',48);
+  Command('-',0);
+  GroupMenu := Group('Layers and folders');
+  Command('Toggle guide layer',49);
+  Command('Toggle mask layer',50);
   Command('-',0);
   Command('Assign selection to folder...',42);
   Command('Collapse / expand folder',43);
   Command('Lock / unlock folder',44);
   Command('Hide / show folder',45);
   Command('Expand all folders',46);
+  ParentMenu := TMenuItem.Create(FrameMenu);
+  ParentMenu.Caption := 'Parent folders';
+  GroupMenu.Add(ParentMenu);
+  GroupMenu := Group('Audio and publishing');
+  Command('Load reference WAV...',51);
+  Command('Remove reference WAV',52);
+  Command('Publish animated SVG...',53);
+  GroupMenu := nil;
   Grid.PopupMenu := FrameMenu;
   Grid.Name := 'FrameGrid';
   Stage.Name := 'MotionStage';
@@ -561,7 +593,7 @@ begin
   Scroll.OnChange := RefreshPaint;
   Rows.OnChange := RefreshPaint;
   Timer := TTimer.Create(Self);
-  Timer.Enabled := False;
+  StopPlayback;
   Timer.Interval := 15;
   Timer.OnTimer := Tick;
   RefreshView;
@@ -604,6 +636,23 @@ begin
   Result := RowMap[N];
 end;
 
+function InFolder(const Folder, Path: string): Boolean;
+begin
+  Result := SameText(Folder,Path) or SameText(Copy(Folder,1,Length(Path)+1),Path+'/');
+end;
+
+function FoldRoot(const Path: string; Folds: TStringList): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  if Folds.Count = 0 then Exit;
+  for I := 1 to Length(Path) do
+    if (Path[I] = '/') and (Folds.IndexOf(Copy(Path,1,I-1)) >= 0) then
+      Exit(Copy(Path,1,I-1));
+  if Folds.IndexOf(Path) >= 0 then Result := Path;
+end;
+
 procedure TMotionWindow.BuildRows;
 var
   I, N: Integer;
@@ -613,9 +662,8 @@ begin
   N := 0;
   for I := 0 to Doc.Tracks.Count - 1 do
   begin
-    Name := Doc.Tracks[I].Folder;
-    if (I > 0) and (Name <> '') and SameText(Name,Doc.Tracks[I-1].Folder)
-      and (Folded.IndexOf(Name) >= 0) then Continue;
+    Name := FoldRoot(Doc.Tracks[I].Folder,Folded);
+    if (I > 0) and (Name <> '') and InFolder(Doc.Tracks[I-1].Folder,Name) then Continue;
     RowMap[N] := I;
     Inc(N);
   end;
@@ -623,7 +671,13 @@ begin
   MapDirty := False;
 end;
 
-procedure TMotionWindow.FolderAction(ID: Integer);
+procedure TMotionWindow.ParentAction(Sender: TObject);
+begin
+  StopPlayback;
+  FolderAction(TLinkItem(Sender).Tag,TLinkItem(Sender).KeyName);
+end;
+
+procedure TMotionWindow.FolderAction(ID: Integer; const Path: string);
 var
   Name: string;
   I, J: Integer;
@@ -631,11 +685,21 @@ var
 begin
   if Selected = nil then Exit;
   Name := Selected.Folder;
+  if Path <> '' then Name := Path
+  else if (ID = 43) and (FoldRoot(Name,Folded) <> '') then Name := FoldRoot(Name,Folded);
   if ID = 46 then Folded.Clear
   else if ID = 42 then
   begin
-    if not Editable(KeyArea.Top,KeyArea.Height) then Exit;
-    if not InputQuery('Track folder','Folder name (empty removes membership)',Name) then Exit;
+    if (KeyArea.Height > 1) and (Folded.Count > 0) then Exit;
+    for I := KeyArea.Top to KeyArea.Bottom-1 do
+      if Doc.Tracks[I].Locked then Exit;
+    if not InputQuery('Track folder','Path, e.g. Scene/Actors (empty removes membership)',Name) then Exit;
+    Name := Trim(Name);
+    if (Name <> '') and ((Name[1] = '/') or (Name[Length(Name)] = '/') or (Pos('//',Name) > 0)) then
+    begin
+      Status.Caption := 'Enter a folder name at every level.';
+      Exit;
+    end;
     SaveStep;
     Folded.Clear;
     for I := KeyArea.Top to KeyArea.Bottom - 1 do Doc.Tracks[I].Folder := Trim(Name);
@@ -654,7 +718,7 @@ begin
       else
       begin
         Folded.Add(Name);
-        while (Doc.Row > 0) and SameText(Doc.Tracks[Doc.Row-1].Folder,Name) do
+        while (Doc.Row > 0) and InFolder(Doc.Tracks[Doc.Row-1].Folder,Name) do
           Dec(Doc.Row);
       end;
     end
@@ -663,7 +727,7 @@ begin
       SaveStep;
       if ID = 44 then Value := not Selected.Locked else Value := not Selected.Hidden;
       for I := 0 to Doc.Tracks.Count - 1 do
-        if SameText(Doc.Tracks[I].Folder,Name) then
+        if InFolder(Doc.Tracks[I].Folder,Name) then
           if ID = 44 then Doc.Tracks[I].Locked := Value else Doc.Tracks[I].Hidden := Value;
     end;
   end;
@@ -678,7 +742,30 @@ var
   L: TMotionTimeline;
   Item: TLinkItem;
   T: TMotionTrack;
+  Path: string;
+  procedure ParentCommand(ID: Integer; const Title: string);
+  begin
+    Item := TLinkItem.Create(ParentMenu);
+    Item.KeyName := Path;
+    Item.Tag := ID;
+    Item.Caption := Title + StringReplace(Path,'&','&&',[rfReplaceAll]);
+    Item.OnClick := ParentAction;
+    ParentMenu.Add(Item);
+  end;
 begin
+  ParentMenu.Clear;
+  Path := '';
+  if Selected <> nil then Path := Selected.Folder;
+  while LastDelimiter('/',Path) > 0 do
+  begin
+    Path := Copy(Path,1,LastDelimiter('/',Path)-1);
+    ParentCommand(43,'Fold / unfold ');
+    ParentCommand(44,'Lock / unlock ');
+    ParentCommand(45,'Hide / show ');
+  end;
+  ParentMenu.Enabled := ParentMenu.Count > 0;
+  SymbolMenu.Clear;
+  SymbolMenu.Enabled := False;
   LinkMenu.Clear;
   LinkMenu.Enabled := False;
   if (Selected = nil) or Selected.Locked or (Source = nil) or (Source.Owner = nil) then Exit;
@@ -687,6 +774,14 @@ begin
     begin
       L := TMotionTimeline(Source.Owner.Components[I]);
       if (L = Source) or (L.Name = '') then Continue;
+      if L.Tracks.Count > 1 then
+      begin
+        Item := TLinkItem.Create(SymbolMenu);
+        Item.LineName := L.Name;
+        Item.Caption := Format('%s (%d tracks)',[L.Name,L.Tracks.Count]);
+        Item.OnClick := LinkSymbol;
+        SymbolMenu.Add(Item);
+      end;
       for J := 0 to L.Tracks.Count - 1 do
       begin
         T := L.Tracks[J];
@@ -700,6 +795,50 @@ begin
       end;
     end;
   LinkMenu.Enabled := LinkMenu.Count > 0;
+  SymbolMenu.Enabled := SymbolMenu.Count > 0;
+end;
+
+procedure TMotionWindow.LinkSymbol(Sender: TObject);
+var
+  C: TComponent;
+  L: TMotionTimeline;
+  I, N: Integer;
+  T, Probe: TMotionTrack;
+begin
+  StopPlayback;
+  if (Source = nil) or (Source.Owner = nil) or (Selected = nil) then Exit;
+  C := Source.Owner.FindComponent(TLinkItem(Sender).LineName);
+  if not (C is TMotionTimeline) or (C = Source) then Exit;
+  L := TMotionTimeline(C);
+  N := L.Tracks.Count;
+  if (N < 2) or not Editable(Doc.Row,N) then Exit;
+  // Resolve every source before writing anything to the draft.
+  Probe := TMotionTrack.Create(nil);
+  try
+    Probe.SourceTimeline := L;
+    for I := 0 to N-1 do
+    begin
+      T := L.Tracks[I];
+      Probe.SourceTrackName := T.TrackName;
+      if Assigned(T.SourceTimeline) or (Probe.EffectiveChannel <> T.Channel) then
+      begin
+        Status.Caption := 'Give each symbol track a unique name and local keys.';
+        Exit;
+      end;
+    end;
+  finally
+    Probe.Free;
+  end;
+  SaveStep;
+  for I := 0 to N-1 do
+  begin
+    T := Doc.Tracks[Doc.Row+I];
+    T.SourceTrackName := L.Tracks[I].TrackName;
+    T.SourceTimeline := L;
+  end;
+  Doc.Duration := Max(Doc.Duration,L.FrameCount);
+  KeyArea := Rect(0,Doc.Row,Doc.Duration,Doc.Row+N);
+  RefreshView;
 end;
 
 procedure TMotionWindow.LinkTrack(Sender: TObject);
@@ -708,7 +847,7 @@ var
   C: TComponent;
   Probe: TMotionTrack;
 begin
-  Timer.Enabled := False;
+  StopPlayback;
   if (Selected = nil) or Selected.Locked or (Source = nil) or (Source.Owner = nil) then Exit;
   Item := TLinkItem(Sender);
   C := Source.Owner.FindComponent(Item.LineName);
@@ -833,7 +972,7 @@ var
   K: TMotionKey;
   Curve: TMotionCurve;
 begin
-  Timer.Enabled := False;
+  StopPlayback;
   if Selected = nil then Exit;
   Easing.ItemIndex := Ord(CurrentEase);
   if not Editable(Doc.Row, 1) then Exit;
@@ -920,7 +1059,7 @@ end;
 
 procedure TMotionWindow.SaveStep;
 begin
-  Timer.Enabled := False;
+  StopPlayback;
   MapDirty := True;
   if not Drag then FitWidth := 0;
   Dirty := True;
@@ -1060,7 +1199,7 @@ begin
   ID := TComponent(Sender).Tag;
   if ID in [5,11,12,13] then
   begin
-    Timer.Enabled := False;
+    StopPlayback;
     EditKeys(ID);
     Exit;
   end;
@@ -1081,18 +1220,48 @@ begin
     StartFrame := Doc.Frame;
     Clock := TStopwatch.StartNew;
     Timer.Enabled := not Timer.Enabled;
+    if Assigned(Audio) then
+    begin
+      Audio.Sync(Doc.Frame,FPS,Timer.Enabled and (Playback.First < Playback.Last));
+      if Audio.LastError <> '' then Status.Caption := Audio.LastError;
+    end;
     Exit;
   end;
-  Timer.Enabled := False;
+  StopPlayback;
   case ID of
-    47,48: begin
+    49,50: begin
       T := Selected;
-      if (T = nil) or T.Locked or (T.SourceTimeline = nil) then Exit;
+      if (T = nil) or T.Locked then Exit;
       SaveStep;
-      if (ID = 47) and (T.EffectiveChannel <> T.Channel) then
-        T.Channel.Assign(T.EffectiveChannel);
-      T.SourceTimeline := nil;
-      T.SourceTrackName := '';
+      if ID = 49 then T.Guide := not T.Guide else T.Mask := not T.Mask;
+      RefreshView;
+      Exit;
+    end;
+    51..53: begin
+      MediaAction(ID);
+      Exit;
+    end;
+    47,48: begin
+      if (Selected = nil) or (KeyArea.Top < 0) or (KeyArea.Bottom > Doc.Tracks.Count) then Exit;
+      if (KeyArea.Height > 1) and (Folded.Count > 0) then Exit;
+      for Dest := KeyArea.Top to KeyArea.Bottom-1 do
+      begin
+        T := Doc.Tracks[Dest];
+        if T.Locked or (T.SourceTimeline = nil) then
+        begin
+          Status.Caption := 'Select only unlocked linked rows.';
+          Exit;
+        end;
+      end;
+      SaveStep;
+      for Dest := KeyArea.Top to KeyArea.Bottom-1 do
+      begin
+        T := Doc.Tracks[Dest];
+        if (ID = 47) and (T.EffectiveChannel <> T.Channel) then
+          T.Channel.Assign(T.EffectiveChannel);
+        T.SourceTimeline := nil;
+        T.SourceTrackName := '';
+      end;
       RefreshView;
       Exit;
     end;
@@ -1252,7 +1421,7 @@ var
   K: TMotionKey;
 begin
   if (Selected = nil) or (Easing.ItemIndex < 0) then Exit;
-  Timer.Enabled := False;
+  StopPlayback;
   if not Editable(Doc.Row, 1) then
   begin
     Easing.ItemIndex := Ord(CurrentEase);
@@ -1281,7 +1450,7 @@ begin
   if (Shift = []) and ((Key = VK_HOME) or (Key = VK_END) or
      (Key = VK_OEM_COMMA) or (Key = VK_OEM_PERIOD)) then
   begin
-    Timer.Enabled := False;
+    StopPlayback;
     case Key of
       VK_HOME: Doc.Frame := 0;
       VK_END: Doc.Frame := Doc.Duration - 1;
@@ -1315,13 +1484,68 @@ begin
   ActionClick(Self);
 end;
 
+procedure TMotionWindow.StopPlayback;
+begin
+  if Assigned(Timer) then Timer.Enabled := False;
+  if Assigned(Audio) then Audio.Sync(Doc.Frame,FPS,False);
+end;
+
+procedure TMotionWindow.MediaAction(ID: Integer);
+var
+  OpenFile: TOpenDialog;
+  SaveFile: TSaveDialog;
+  NewAudio: TMotionAudio;
+begin
+  try
+    if ID = 53 then
+    begin
+      SaveFile := TSaveDialog.Create(nil);
+      try
+        SaveFile.Filter := 'Animated SVG|*.svg';
+        SaveFile.DefaultExt := 'svg';
+        SaveFile.Options := [ofOverwritePrompt,ofPathMustExist,ofNoChangeDir];
+        if not SaveFile.Execute then Exit;
+        ExportMotionSVG(SaveFile.FileName,Doc.Tracks,Doc.Duration,FPS,Source);
+        Status.Caption := 'Published ' + ExtractFileName(SaveFile.FileName);
+      finally
+        SaveFile.Free;
+      end;
+      Exit;
+    end;
+    if ID = 52 then FreeAndNil(Audio)
+    else
+    begin
+      OpenFile := TOpenDialog.Create(nil);
+      try
+        OpenFile.Filter := 'PCM WAV|*.wav';
+        OpenFile.Options := [ofFileMustExist,ofNoChangeDir];
+        if not OpenFile.Execute then Exit;
+        NewAudio := TMotionAudio.Create(OpenFile.FileName);
+        Audio.Free;
+        Audio := NewAudio;
+      finally
+        OpenFile.Free;
+      end;
+    end;
+    RefreshView;
+  except
+    on E: Exception do MessageDlg(E.Message,mtError,[mbOK],0);
+  end;
+end;
+
 procedure TMotionWindow.Tick(Sender: TObject);
 var
   NextFrame: Integer;
 begin
+  if not Showing then
+  begin
+    StopPlayback;
+    Exit;
+  end;
   NextFrame := Playback.FrameAt(StartFrame,Clock.ElapsedMilliseconds,FPS);
   if NextFrame = Doc.Frame then Exit;
   Doc.Frame := NextFrame;
+  if Assigned(Audio) then Audio.Sync(Doc.Frame,FPS,True);
   SingleCell;
   RefreshView;
 end;
@@ -1360,7 +1584,9 @@ var
       end;
     C.Brush.Style := bsClear;
     C.Font.Color := clWhite;
-    C.TextOut(8, 5, 'TRACKS');
+    if Assigned(Audio) then
+      C.TextRect(Rect(0,0,LabelWidth-1,RowHeight),8,5,ExtractFileName(Audio.FileName))
+    else C.TextOut(8, 5, 'TRACKS');
     // Reserve number widths first. A marker may use only the gap between
     // adjacent ticks and flags. Its flag remains visible even in a tight gap.
     TickWidth := C.TextWidth(IntToStr(Last + 1)) + 6;
@@ -1441,6 +1667,16 @@ begin
   C.Font.Color := clWhite;
   First := Scroll.Position;
   Last := Min(Doc.Duration - 1, First + (Grid.Width - LabelWidth) div Cell);
+  if Assigned(Audio) then
+  begin
+    C.Brush.Color := $77653B;
+    for F := First to Last do
+    begin
+      X := LabelWidth + (F-First)*Cell;
+      Y := Round(Audio.Peak(F,FPS)*(RowHeight div 2-1));
+      C.FillRect(Rect(X+1,RowHeight div 2-Y,X+Cell-1,RowHeight div 2+Y+1));
+    end;
+  end;
   DrawRuler;
   for Slot := Rows.Position to Min(High(RowMap), Rows.Position + Grid.Height div RowHeight) do
   begin
@@ -1456,8 +1692,10 @@ begin
     if Doc.Tracks[I].Folder <> '' then
     begin
       Title := Doc.Tracks[I].Folder + ' / ' + Title;
-      if Folded.IndexOf(Doc.Tracks[I].Folder) >= 0 then Title := '[+] ' + Title;
+      if FoldRoot(Doc.Tracks[I].Folder,Folded) <> '' then Title := '[+] ' + Title;
     end;
+    if Doc.Tracks[I].Guide then Title := '[guide] ' + Title;
+    if Doc.Tracks[I].Mask then Title := '[mask] ' + Title;
     if Doc.Tracks[I].Hidden then Title := '[off] ' + Title;
     if Doc.Tracks[I].Locked then Title := '[lock] ' + Title;
     C.TextRect(Rect(0,Y,LabelWidth-1,Y+RowHeight-1), 8, Y+5, Title);
@@ -1698,7 +1936,7 @@ begin
   if (Button <> mbLeft) and not ((Sender = Grid) and (Button = mbRight)) then Exit;
   RangeDrag := 0;
   FreeAndNil(Pending);
-  Timer.Enabled := False;
+  StopPlayback;
   Drag := False;
   Scrub := False;
   if Sender = Grid then

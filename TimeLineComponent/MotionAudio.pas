@@ -1,0 +1,223 @@
+unit MotionAudio;
+
+interface
+
+uses
+  System.SysUtils, Winapi.Windows, Winapi.MMSystem;
+
+type
+  EMotionAudioError = class(Exception);
+
+  // Editor-owned PCM buffer. No process-wide playback or shared device state.
+  TMotionAudio = class
+  private
+    FFileName, FLastError: string;
+    FFormat: TWaveFormatEx;
+    FPCM: TBytes;
+    FPeaks: TArray<Integer>;
+    FPeakFPS, FFirst, FLast, FRate: Integer;
+    FStarted: UInt64;
+    FDevice: HWAVEOUT;
+    FHeader: TWaveHdr;
+    FPrepared: Boolean;
+    procedure Stop;
+    function Check(Code: Cardinal): Boolean;
+    function Offset(Frame: Int64; FPS: Integer): Integer;
+  public
+    constructor Create(const FileName: string);
+    destructor Destroy; override;
+    procedure Sync(Frame, FPS: Integer; Playing: Boolean);
+    function Peak(Frame, FPS: Integer): Single;
+    property FileName: string read FFileName;
+    property LastError: string read FLastError;
+  end;
+
+implementation
+
+uses
+  System.Classes;
+
+procedure Require(Valid: Boolean; const MessageText: string);
+begin
+  if not Valid then raise EMotionAudioError.Create(MessageText);
+end;
+
+constructor TMotionAudio.Create(const FileName: string);
+const
+  MaxBytes = 128 * 1024 * 1024;
+var
+  S: TFileStream;
+  Limit, Next, DataStart: Int64;
+  Tag, Size, DataSize: Cardinal;
+  HaveFormat: Boolean;
+  function ReadDWord: Cardinal;
+  begin
+    S.ReadBuffer(Result, SizeOf(Result));
+  end;
+begin
+  inherited Create;
+  FFileName := ExpandFileName(FileName);
+  S := TFileStream.Create(FFileName, fmOpenRead or fmShareDenyWrite);
+  try
+    Require(S.Size >= 12, 'Incomplete WAV header');
+    Require(ReadDWord = $46464952, 'Expected RIFF file');
+    Limit := Int64(ReadDWord) + 8;
+    Require((Limit >= 12) and (Limit <= S.Size) and (Limit <= MaxBytes + 1048576),
+      'Invalid WAV size or file exceeds 128 MiB of audio plus 1 MiB of metadata');
+    Require(ReadDWord = $45564157, 'Expected WAVE file');
+    DataSize := 0;
+    DataStart := 0;
+    HaveFormat := False;
+    while S.Position < Limit do
+    begin
+      Require(S.Position + 8 <= Limit, 'Truncated WAV chunk header');
+      Tag := ReadDWord;
+      Size := ReadDWord;
+      Next := S.Position + Size + (Size and 1);
+      Require(Next <= Limit, 'Truncated WAV chunk');
+      case Tag of
+        $20746D66: // fmt
+          begin
+            Require(not HaveFormat and (Size >= 16), 'Invalid WAV format chunk');
+            S.ReadBuffer(FFormat, 16);
+            HaveFormat := True;
+          end;
+        $61746164: // data
+          begin
+            Require((DataStart = 0) and (Size > 0) and (Size <= MaxBytes),
+              'Expected one nonempty audio chunk up to 128 MiB');
+            DataSize := Size;
+            DataStart := S.Position;
+          end;
+      end;
+      S.Position := Next;
+    end;
+    Require(HaveFormat and (DataSize > 0), 'Missing WAV format or audio');
+    Require((FFormat.wFormatTag = WAVE_FORMAT_PCM) and
+      (FFormat.nChannels in [1,2]) and (FFormat.wBitsPerSample in [8,16]) and
+      (FFormat.nSamplesPerSec >= 8000) and (FFormat.nSamplesPerSec <= 192000),
+      'Choose an 8 or 16 bit PCM WAV, mono or stereo, 8 to 192 kHz');
+    Require((FFormat.nBlockAlign = FFormat.nChannels * (FFormat.wBitsPerSample div 8)) and
+      (FFormat.nAvgBytesPerSec = FFormat.nSamplesPerSec * FFormat.nBlockAlign),
+      'Invalid PCM block alignment or byte rate');
+    Require(DataSize mod FFormat.nBlockAlign = 0, 'Partial PCM sample');
+    S.Position := DataStart;
+    SetLength(FPCM, DataSize);
+    S.ReadBuffer(FPCM[0], DataSize);
+  finally
+    S.Free;
+  end;
+end;
+
+destructor TMotionAudio.Destroy;
+begin
+  Stop;
+  if FDevice <> 0 then waveOutClose(FDevice);
+  inherited;
+end;
+
+function TMotionAudio.Offset(Frame: Int64; FPS: Integer): Integer;
+var
+  Bytes: Int64;
+begin
+  Bytes := ((Frame * FFormat.nSamplesPerSec) div FPS) * FFormat.nBlockAlign;
+  if Bytes >= Length(FPCM) then Exit(Length(FPCM));
+  Result := Integer(Bytes);
+end;
+
+function TMotionAudio.Peak(Frame, FPS: Integer): Single;
+var
+  I, Limit, V, Maximum: Integer;
+begin
+  Result := 0;
+  if (Frame < 0) or (FPS < 1) or (FPS > 240) then Exit;
+  I := Offset(Frame,FPS);
+  if I = Length(FPCM) then Exit;
+  // Cache only peaks requested by painting. Zero is the uncomputed sentinel.
+  if FPS <> FPeakFPS then
+  begin
+    FPeaks := nil;
+    SetLength(FPeaks, (Int64(Length(FPCM)) * FPS) div FFormat.nAvgBytesPerSec + 1);
+    FPeakFPS := FPS;
+  end;
+  if FPeaks[Frame] = 0 then
+  begin
+    Limit := Offset(Int64(Frame) + 1,FPS);
+    Maximum := 0;
+    while I < Limit do
+    begin
+      if FFormat.wBitsPerSample = 8 then
+      begin
+        V := (Integer(FPCM[I]) - 128) * 256;
+        Inc(I);
+      end
+      else
+      begin
+        V := PSmallInt(@FPCM[I])^;
+        Inc(I,2);
+      end;
+      if Abs(V) > Maximum then Maximum := Abs(V);
+    end;
+    FPeaks[Frame] := Maximum + 1;
+  end;
+  Result := (FPeaks[Frame] - 1) / 32768;
+end;
+
+function TMotionAudio.Check(Code: Cardinal): Boolean;
+begin
+  Result := Code = MMSYSERR_NOERROR;
+  if not Result then FLastError := Format('WAV playback failed (WinMM %d)', [Code]);
+end;
+
+procedure TMotionAudio.Stop;
+begin
+  if not FPrepared then Exit;
+  waveOutReset(FDevice);
+  waveOutUnprepareHeader(FDevice,@FHeader,SizeOf(FHeader));
+  FPrepared := False;
+end;
+
+procedure TMotionAudio.Sync(Frame, FPS: Integer; Playing: Boolean);
+var
+  StartByte: Integer;
+  Elapsed: Int64;
+begin
+  if not Playing or (Frame < 0) or (FPS < 1) or (FPS > 240) then
+  begin
+    Stop;
+    FLastError := '';
+    Exit;
+  end;
+  if FLastError <> '' then Exit;
+  StartByte := Offset(Frame,FPS);
+  if StartByte = Length(FPCM) then
+  begin
+    Stop;
+    Exit;
+  end;
+  if FPrepared and (FPS = FRate) and (Frame >= FLast) then
+  begin
+    Elapsed := Int64(GetTickCount64 - FStarted);
+    // Frame quantization allows one frame of slack plus timer jitter.
+    if Abs(Int64(Frame - FFirst) * 1000 - Elapsed * FPS) <= 1000 + 35 * FPS then
+    begin
+      FLast := Frame;
+      Exit;
+    end;
+  end;
+  Stop;
+  if FDevice = 0 then
+    if not Check(waveOutOpen(@FDevice,WAVE_MAPPER,@FFormat,0,0,CALLBACK_NULL)) then Exit;
+  FillChar(FHeader,SizeOf(FHeader),0);
+  FHeader.lpData := PAnsiChar(@FPCM[StartByte]);
+  FHeader.dwBufferLength := Length(FPCM) - StartByte;
+  if not Check(waveOutPrepareHeader(FDevice,@FHeader,SizeOf(FHeader))) then Exit;
+  FPrepared := True;
+  FStarted := GetTickCount64;
+  FFirst := Frame;
+  FLast := Frame;
+  FRate := FPS;
+  if not Check(waveOutWrite(FDevice,@FHeader,SizeOf(FHeader))) then Stop;
+end;
+
+end.

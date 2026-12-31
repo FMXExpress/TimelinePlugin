@@ -15,7 +15,9 @@ type
     end;
   private
     FWindow: TForm;
-    FTargets: TArray<NativeUInt>;
+    FTargets, FParents: TArray<NativeUInt>;
+    FMasks: TArray<Boolean>;
+    FSolo: Boolean;
     FVisuals: TArray<TControl>;
     FRadius: Integer;
     function GetVisible: Boolean;
@@ -54,6 +56,8 @@ begin
     FWindow := nil;
     FRadius := 0;
     FTargets := nil;
+    FParents := nil;
+    FMasks := nil;
     FVisuals := nil;
   end;
 end;
@@ -70,7 +74,12 @@ begin
   Result := True;
   if Length(FTargets) <> Length(Rows) then Exit;
   for I := 0 to Length(Rows) - 1 do
+  begin
     if FTargets[I] <> NativeUInt(Rows[I].Track.Target) then Exit;
+    if FMasks[I] <> Rows[I].Track.Mask then Exit;
+    if (FTargets[I] <> 0) and
+       (FParents[I] <> NativeUInt(Rows[I].Track.Target.Parent)) then Exit;
+  end;
   Result := False;
 end;
 
@@ -143,18 +152,26 @@ end;
 
 procedure TMotionPreview.Rebuild(const Rows: TArray<TPreviewRow>);
 var
-  I, Slot, Stride: Integer;
+  I, Slot, Stride, ParentRow: Integer;
+  Masks: TDictionary<TFmxObject, Integer>;
   Source: TControl;
 begin
   FTargets := nil;
+  // A visual may itself parent another visual. Detach all children before
+  // freeing any parent so the FMX object tree cannot dispose them twice.
+  for I := 0 to High(FVisuals) do
+    if Assigned(FVisuals[I]) then FVisuals[I].Parent := nil;
   for I := 0 to High(FVisuals) do FVisuals[I].Free;
   FVisuals := nil;
   Stride := FRadius * 2 + 1;
   SetLength(FVisuals, Length(Rows) * Stride);
   SetLength(FTargets, Length(Rows));
+  SetLength(FParents, Length(Rows));
+  SetLength(FMasks, Length(Rows));
   try
     for I := 0 to Length(Rows) - 1 do
     begin
+      FMasks[I] := Rows[I].Track.Mask;
       Source := Rows[I].Track.Target;
       if Source = nil then Continue;
       // Layer each track's ghosts below its own current pose so an opaque
@@ -163,9 +180,31 @@ begin
       begin
         FVisuals[I * Stride + Slot] := CreateVisual(Source);
         TPreviewAccess(FVisuals[I * Stride + Slot]).Visible := False;
+        if FMasks[I] then TPreviewAccess(FVisuals[I * Stride + Slot]).ClipChildren := True;
       end;
       // Keep identities for cache invalidation, never dereference saved sources.
       FTargets[I] := NativeUInt(Source);
+      FParents[I] := NativeUInt(Source.Parent);
+    end;
+    // Solo isolates the selected track even if its usual parent is hidden.
+    if FSolo then Exit;
+    Masks := TDictionary<TFmxObject, Integer>.Create;
+    try
+      for I := 0 to High(Rows) do
+        if FMasks[I] and (FTargets[I] <> 0) then Masks.AddOrSetValue(Rows[I].Track.Target,I);
+      if Masks.Count = 0 then Exit;
+      for I := 0 to High(Rows) do
+      begin
+        Source := Rows[I].Track.Target;
+        if (Source = nil) or (Source.Parent = nil) or
+           not Masks.TryGetValue(Source.Parent, ParentRow) then Continue;
+        // Clip onion outlines in the current mask's local space. Held
+        // masks have no translucent copy, so their ghosts cannot host them.
+        for Slot := 0 to Stride - 1 do
+          FVisuals[I * Stride + Slot].Parent := FVisuals[(ParentRow + 1) * Stride - 1];
+      end;
+    finally
+      Masks.Free;
     end;
   except
     FTargets := nil;
@@ -288,8 +327,9 @@ begin
       end;
   end;
   // Grow at most twice. Reuse and hide spare slots on subsequent toggles.
-  if (Ghosts > FRadius) or NeedsRebuild(Rows) then
+  if (Ghosts > FRadius) or (FSolo <> (SoloRow >= 0)) or NeedsRebuild(Rows) then
   begin
+    FSolo := SoloRow >= 0;
     FRadius := Ghosts;
     Rebuild(Rows);
   end;
@@ -299,7 +339,7 @@ begin
     if FVisuals[Base] = nil then Continue;
     Track := Rows[I].Track;
     Channel := Track.EffectiveChannel;
-    if (Track.Hidden and (Channel.Count > 0)) or ((SoloRow >= 0) and (SoloRow <> I)) or
+    if Track.Guide or (Track.Hidden and (Channel.Count > 0)) or ((SoloRow >= 0) and (SoloRow <> I)) or
        (Frame < 0) or (Frame >= Duration) then
     begin
       for Offset := 0 to 2 * FRadius do TPreviewAccess(FVisuals[Base - Offset]).Visible := False;

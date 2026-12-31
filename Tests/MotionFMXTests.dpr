@@ -3,7 +3,7 @@ program MotionFMXTests;
 {$APPTYPE CONSOLE}
 
 uses
-  System.SysUtils, System.Classes, FMX.Forms, FMX.Objects,
+  System.SysUtils, System.Diagnostics, System.Classes, FMX.Forms, FMX.Objects,
   MotionCore in '..\TimeLineComponent\MotionCore.pas',
   MotionTimeline in '..\TimeLineComponent\MotionTimeline.pas',
   MotionBallForm in '..\Demo\MotionBallForm.pas';
@@ -31,10 +31,12 @@ begin
       Folder := 'Characters';
       Locked := True;
       Hidden := True;
+      Mask := True;
     end;
     Data.WriteComponent(Source);
     Data.Position := 0;
     Data.ReadComponent(Restored);
+    Check(Restored.Tracks[0].Mask, 'mask stream');
     Check(Restored.Tracks[0].Folder = 'Characters', 'folder stream');
     Check((Restored.Tracks[0].TrackName = 'Muted layer') and
       Restored.Tracks[0].Locked and Restored.Tracks[0].Hidden, 'streamed track metadata');
@@ -145,6 +147,88 @@ begin
     Child.Free;
     Root.Free;
     Probe.Free;
+  end;
+end;
+
+procedure CheckLayers;
+var
+  Line: TMotionTimeline;
+  Parent: TRectangle;
+  Child: TCircle;
+  Layer: TMotionTrack;
+  Draft: TMotionTracks;
+begin
+  Line := TMotionTimeline.Create(nil);
+  Parent := TRectangle.Create(nil);
+  Draft := TMotionTracks.Create(nil);
+  try
+    Parent.ClipChildren := False;
+    Child := TCircle.Create(Parent);
+    Child.Parent := Parent;
+    Layer := Line.Tracks.Bind(Parent);
+    Layer.Mask := True;
+    Line.Tracks.Bind(Child).Channel.Put(5,TMotionPose.AtXY(12,34),meHold);
+    Check(not Parent.ClipChildren, 'draft mask affected control before evaluation');
+    Line.Seek(5);
+    Check(Parent.ClipChildren and (Child.Parent = Parent) and
+      (Child.Position.X = 12), 'masked child position');
+    Layer.Guide := True;
+    Check(not Layer.Mask and not Parent.ClipChildren, 'mask restore on mode switch');
+    Line.Seek(4);
+    Check(not Parent.Visible, 'guide must not appear at runtime');
+    Draft.Assign(Line.Tracks);
+    Check(Draft[0].Guide, 'guide assignment');
+    Draft[0].Guide := False;
+    Check(not Parent.Visible, 'draft restored live guide');
+    Layer.Guide := False;
+    Check(Parent.Visible, 'guide restore');
+    Parent.ClipChildren := True;
+    Layer.Mask := True;
+    Line.Seek(0);
+    Layer.Free;
+    Check(Parent.ClipChildren, 'preserve existing clip on delete');
+  finally
+    Draft.Free;
+    Line.Free;
+    Parent.Free;
+  end;
+end;
+
+procedure BenchmarkLinks;
+const
+  Layers = 1000;
+  Frames = 1000;
+var
+  LibraryLine, Player: TMotionTimeline;
+  Row, F: Integer;
+  Master, Dest: TMotionTrack;
+  Watch: TStopwatch;
+  Sum: Int64;
+begin
+  LibraryLine := TMotionTimeline.Create(nil);
+  Player := TMotionTimeline.Create(nil);
+  try
+    for Row := 0 to Layers-1 do
+    begin
+      Master := TMotionTrack(LibraryLine.Tracks.Add);
+      Master.TrackName := 'Layer' + IntToStr(Row);
+      Master.Channel.Put(0, TMotionPose.AtXY(Row,0),meLinear);
+      Master.Channel.Put(Frames-1, TMotionPose.AtXY(Row,100),meHold);
+      Dest := TMotionTrack(Player.Tracks.Add);
+      Dest.SourceTimeline := LibraryLine;
+      Dest.SourceTrackName := Master.TrackName;
+    end;
+    Sum := 0;
+    Watch := TStopwatch.StartNew;
+    for F := 0 to Frames-1 do
+      for Row := 0 to Layers-1 do
+        Inc(Sum,Round(Player.Tracks[Row].EffectiveChannel.Sample(F).X));
+    Watch.Stop;
+    Check(Sum = Int64(Frames)*Layers*(Layers-1) div 2,'linked sample checksum');
+    Writeln('1000 linked layers x 1000 frames in ',Watch.ElapsedMilliseconds,' ms');
+  finally
+    Player.Free;
+    LibraryLine.Free;
   end;
 end;
 
@@ -276,7 +360,9 @@ begin
     Application.Initialize;
     CheckLabels;
     CheckNested;
+    CheckLayers;
     CheckLinkedTracks;
+    if FindCmdLineSwitch('bench',True) then BenchmarkLinks;
     Run;
     Writeln('PASS MotionFMXTests');
   except

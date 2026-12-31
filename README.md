@@ -99,12 +99,63 @@ of the current row's state to every track with that name.
 **Collapse / expand folder** leaves the first track of each contiguous run
 visible and editable. It never changes playback. The [+] prefix marks a
 collapsed run. Expand all folders before editing multiple rows. Moving between
-tracks can also expand the list to reveal a selected control. Folders are
-one level deep and do not change component parentage or FMX stacking.
+tracks can also expand the list to reveal a selected control.
+
+Use **Layers and folders** to enter paths such as Scene/Actors/Heads or
+Scene/Actors/Hands. **Parent folders** offers collapse, visibility and lock
+commands at every ancestor. An operation on Scene/Actors includes both
+examples and leaves Scene/Actors2 alone. Folding a parent preserves the folds
+inside it. Folder paths do not change component parentage or FMX stacking.
+
+## Guide and mask layers
+
+In **Layers and folders**, toggle **Guide** for a reference visible in the
+outline editor. Evaluation hides its target in the running application.
+The FMX preview and SVG omit the guide. A guide and a mask are mutually
+exclusive. To use a rectangular mask, parent the controls to the mask control
+in the FMX designer, bind them and their parent, then toggle **Mask** on the
+parent. The parent still draws its own content. Use transparent fill and
+stroke for a plain window. The mask enables ClipChildren during evaluation.
+The preview clips direct tracked children in the current mask's local space.
+An arbitrary vector silhouette or an unrelated sibling cannot act as a mask.
+
+## Multi-track motion symbols
+
+Create another TMotionTimeline on the same form. Give every source row a
+unique explicit name and local keys. A source row may have a nil Target.
+Right-click the first of enough consecutive unlocked, unlinked destination
+tracks and choose **Link symbol from**. Each source row drives one existing
+destination control in order. The editor checks the whole set first and
+extends the duration if needed. Try **BouncePair** on the first harness row.
+
+The links follow names after insertion. Changing poses on the source updates
+all instances on evaluation. Each destination keeps its target, layer flags
+and timing. New source rows require relinking. This is motion reuse across
+existing controls. It does not instantiate an FMX component tree. Select the
+linked rows to **Make independent** or **Unlink** in one undoable operation.
+A cached name index rebuilds on rename or membership changes. Duplicate
+names use the existing local fallback. Run `MotionFMXTests.exe -bench` to
+check and time one million linked pose samples. This measures lookup and
+sampling without control layout or painting.
+
+## WAV reference and SVG publishing
+
+Right-click **Audio and publishing** and load an 8-bit or 16-bit PCM WAV,
+mono or stereo, 8–192 kHz, up to 128 MiB of sample data. The ruler displays
+the peak for each visible frame. Playback starts at the playhead and follows
+the editor loop. This is a session reference. The form and SVG stay silent.
+
+**Publish animated SVG** exports the full draft, including descendants,
+using discrete frame samples and the root Loop setting. Open the result
+in an SVG animation capable browser. Solid rectangles, circles, ellipses,
+simple text and labels are supported. Buttons are simplified. Other controls
+including images use named placeholders. Export uses the form dimensions
+when available and otherwise a 640 by 360 canvas. Limits are 2,048 layers,
+200,000 layer frames and 64 nesting levels.
 
 ## Reusable clips
 
-Right-click a track and choose **Save animation clip**. A single cell saves the
+Right-click a track and choose **Animation clips** then **Save animation clip**. A single cell saves the
 whole track within the document duration. Shift-select a range on one row to
 save just its authored keys and relative timing. The default folder is
 Documents/TimelinePlugin/Clips. Each .motionclip stores one track, including
@@ -249,8 +300,8 @@ to those controls. Selection sync runs from the designer to the timeline only.
 
 The FMX window uses visual copies for standard circles, ellipses, rectangles,
 images, buttons, labels and text. Other controls get named placeholders.
-Use a common parent and Align=None. Visual copies do not reproduce nested
-transforms, clipping, custom styles or effects. Draw order follows the tracks.
+Use a common parent and Align=None except for direct masked children.
+Visual copies omit custom styles, effects and general layout hierarchies. Draw order follows the tracks.
 The preview loops independently of the runtime Loop property.
 
 To regression-test the original editor, open the original demo, switch between
@@ -272,6 +323,8 @@ For a Win64 build, use a RAD Studio command prompt at the repository root.
 if not exist build mkdir build
 dcc64 -B -Ebuild -N0build Tests\MotionTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionClipTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionAudioTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionExportTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionPresetTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionFMXTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionHarness.dpr
@@ -286,7 +339,7 @@ auto key, FMX preview and disposal while playing. Optional -capture
 writes timeline.bmp and curve.bmp in the working directory. A passing run
 prints PASS and exits with code 0. Use a desktop session.
 
-On Linux, copy the five Win64 executables into build and run
+On Linux, copy the seven Win64 executables into build and run
 `bash Tests/run-wine.sh build`. Set WINE to the path of your Wine launcher
 if necessary. Without DISPLAY the script uses xvfb-run (requires Xvfb and
 xauth). Wine needs local Unix socket support. Use a dedicated Wine prefix.
