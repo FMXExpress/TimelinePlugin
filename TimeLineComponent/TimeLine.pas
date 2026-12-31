@@ -6,7 +6,7 @@ uses System.SysUtils, System.Classes, System.Generics.Collections, System.Math, 
   FMX.Types, FMX.Controls, FMX.Layouts, FMX.Forms, FMX.Dialogs;
 
 type
-  [ComponentPlatformsAttribute(pidWin32 or pidWin64 or pidOSX32 or pidiOSSimulator or pidiOSDevice or pidAndroid)]
+  [ComponentPlatformsAttribute(pidWin32 or pidWin64 or pidOSX32 or pidiOSSimulator32 or pidiOSDevice32 or pidAndroidArm32)]
   TTimeLine = class;
 
   TOnFrame = procedure(Sender : TObject; AFrameIdx : integer) of Object;

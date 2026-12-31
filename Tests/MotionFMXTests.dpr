@@ -13,6 +13,54 @@ begin
   if not Condition then raise Exception.Create(Msg);
 end;
 
+procedure CheckLabels;
+var
+  Source, Restored: TMotionTimeline;
+  Data: TMemoryStream;
+  Frame: Integer;
+begin
+  Source := TMotionTimeline.Create(nil);
+  Restored := TMotionTimeline.Create(nil);
+  Data := TMemoryStream.Create;
+  try
+    Source.FrameLabels.Add('Intro=0');
+    Source.FrameLabels.Add('End pose = 119');
+    Data.WriteComponent(Source);
+    Data.Position := 0;
+    Data.ReadComponent(Restored);
+    Check(Restored.TryGetLabelFrame(' END POSE ', Frame), 'streamed frame label');
+    Check(Frame = 119, 'last frame label');
+    Restored.GotoAndPlay('intro');
+    Check(Restored.Playing and (Restored.CurrentFrame = 0), 'start at label');
+    Restored.GotoAndPlay(10);
+    Check(Restored.Playing and (Restored.CurrentFrame = 10), 'jump while playing');
+    try
+      Restored.GotoAndStop('missing');
+      Check(False, 'missing label accepted');
+    except
+      on EArgumentException do ;
+    end;
+    Check(Restored.Playing and (Restored.CurrentFrame = 10), 'failed jump preserves playback');
+    Restored.GotoAndStop('End pose');
+    Check(not Restored.Playing and (Restored.CurrentFrame = 119), 'stop at label');
+    Restored.GotoAndStop(0);
+    Restored.FrameCount := 119;
+    Check(not Restored.TryGetLabelFrame('End pose', Frame), 'label outside duration');
+    Restored.FrameLabels.Add('INTRO=8');
+    Check(not Restored.TryGetLabelFrame('Intro', Frame), 'duplicate label');
+    Check(Frame = -1, 'failure sentinel');
+    Restored.FrameLabels.Add('Bad=oops');
+    Restored.FrameLabels.Add('Negative=-1');
+    Check(not Restored.TryGetLabelFrame('Bad', Frame), 'invalid frame');
+    Check(not Restored.TryGetLabelFrame('Negative', Frame), 'negative frame');
+    Check(not Restored.TryGetLabelFrame('  ', Frame), 'blank label');
+  finally
+    Data.Free;
+    Restored.Free;
+    Source.Free;
+  end;
+end;
+
 procedure Run;
 var
   Form: TBallForm;
@@ -29,7 +77,8 @@ begin
     Check(M.Tracks[1].Channel.Count = 5, 'ball key count');
     M.Seek(15);
     Check((Form.Ball.Position.X = 110) and (Form.Ball.Position.Y = 87), 'ease in');
-    M.Seek(30);
+    M.FrameLabels.Add('Contact=30');
+    M.GotoAndStop('Contact');
     Check(Form.Ball.Position.Y + Form.Ball.Height = Form.FloorLine.Position.Y, 'contact');
     M.Play;
     M.Stop;
@@ -61,6 +110,7 @@ end;
 begin
   try
     Application.Initialize;
+    CheckLabels;
     Run;
     Writeln('PASS MotionFMXTests');
   except

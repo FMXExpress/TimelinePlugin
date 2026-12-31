@@ -13,6 +13,80 @@ begin
   if not Ok then raise Exception.Create(Reason);
 end;
 
+procedure TestKeyBlocks;
+var
+  Rows, ShortRows: TMotionChannels;
+  A, B: TMotionChannel;
+  Block: TMotionBlock;
+  Blank: TMotionPose;
+  I: Integer;
+begin
+  SetLength(Rows, 3);
+  try
+    for I := 0 to High(Rows) do Rows[I] := TMotionChannel.Create;
+    A := Rows[0];
+    B := Rows[2]; // Keep the empty middle track in the selection.
+    A.Put(1, TMotionPose.AtXY(1, 0), meHold);
+    A.Put(3, TMotionPose.AtXY(30, 0), meIn);
+    A.Put(5, TMotionPose.AtXY(50, 0), meOut);
+    B.Put(4, TMotionPose.AtXY(40, 0), meLinear);
+    Blank := TMotionPose.AtXY(60, 0);
+    Blank.Visible := False;
+    B.Put(6, Blank, meHold);
+    Block := TMotionBlock.Create(Rows, 2, 7);
+    try
+      Check((Block.Count = 4) and (Block.Width = 6) and (Block.Height = 3),
+        'selection includes leading and trailing space and empty tracks');
+      Check(not Block.CanPlace(Rows, 4, 20), 'overlapping copy would replace a key');
+      B.Put(8, TMotionPose.AtXY(80, 0), meHold);
+      Check(not Block.Place(Rows, 4, 20, 2), 'last row collision blocks the move');
+      Check((A.Count = 3) and A.HasKey(3) and (A.Sample(5).X = 50) and
+        (B.Count = 3) and B.HasKey(4) and (B.Sample(8).X = 80),
+        'collision leaves every source and destination intact');
+      B.Remove(8);
+      Check(Block.Place(Rows, 4, 20, 2), 'overlapping move right');
+      Check(A.HasKey(1) and not A.HasKey(3) and (A.Sample(5).X = 30) and
+        (A.Sample(7).X = 50) and (A[1].Ease = meIn) and (A[2].Ease = meOut),
+        'move preserves neighbors, poses and ease');
+      Check((Rows[1].Count = 0) and B.HasKey(6) and B.HasKey(8) and
+        not B.Sample(8).Visible, 'blank and empty track preserved');
+      Check(Block.Place(Rows, 2, 20, 4), 'overlapping move left');
+      Check((A.Sample(3).X = 30) and (B.Sample(4).X = 40), 'round-trip retiming');
+
+      SetLength(ShortRows, 1);
+      ShortRows[0] := A;
+      Check(not Block.Place(ShortRows, 10, 20), 'too few destination tracks');
+      Check(not Block.Place(Rows, -1, 20), 'left boundary');
+      Check(not Block.Place(Rows, 15, 20), 'right boundary includes trailing gap');
+      A.Put(16, TMotionPose.AtXY(160, 0), meHold);
+      Check(Block.Place(Rows, 14, 20), 'copy ending at final frame');
+      Check(A.HasKey(3) and (A.Sample(15).X = 30) and (A.Sample(16).X = 160)
+        and (A.Sample(17).X = 50) and B.HasKey(18) and not B.Sample(18).Visible,
+        'duplicate keeps originals and does not overwrite gaps');
+      Check(not Block.Place(Rows, 14, 20), 'duplicate collision');
+
+      for I := 0 to High(Rows) do Rows[I].DeleteRange(2, 7);
+      Check((A.Count = 4) and (B.Count = 2) and A.HasKey(1), 'cut only selected keys');
+      A.Remove(1);
+      Check(not Block.Place(Rows, 0, 20, 2), 'missing source invalidates move');
+      Check(Block.Place(Rows, 0, 20), 'paste at zero after cut');
+      Check((A.Sample(1).X = 30) and (B.Sample(2).X = 40) and B.HasKey(4),
+        'clipboard retains independent copies and relative offsets');
+    finally
+      Block.Free;
+    end;
+    Block := TMotionBlock.Create(Rows, 8, 10);
+    try
+      Check((Block.Count = 0) and not Block.Place(Rows, 0, 20),
+        'selection without authored keys cannot be pasted');
+    finally
+      Block.Free;
+    end;
+  finally
+    for I := 0 to High(Rows) do Rows[I].Free;
+  end;
+end;
+
 procedure Run;
 var
   A, B: TMotionChannel;
@@ -88,6 +162,7 @@ end;
 
 begin
   try
+    TestKeyBlocks;
     Run;
     Writeln('PASS MotionTests');
   except

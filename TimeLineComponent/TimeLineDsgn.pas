@@ -5,7 +5,7 @@ interface
 uses
   System.SysUtils, System.Types, System.UITypes, System.Classes, System.Variants, System.Math,
   FMX.Types, FMX.Forms, System.Generics.Collections, FMX.StdCtrls, FMX.Layouts, FMX.Graphics,
-  FMX.Controls, TimeLine, FMX.Colors, System.Actions, FMX.ActnList, FMX.Dialogs,
+  FMX.Controls, TimeLine, FMX.Colors, System.Actions, FMX.ActnList, FMX.Dialogs, FMX.DialogService.Sync,
   FMX.TreeView,FMX.Objects, FMX.Menus, FMX.Edit, FMX.Controls.Presentation,
   FMX.EditBox, FMX.SpinBox
   {$IFDEF DESIGN},DesignEditors{$ENDIF};
@@ -206,7 +206,7 @@ var i : integer;
     wIdx : integer;
 begin
   try
-    if MessageDlg('Delete "Frame' + IntToStr(FSelectedFrame) + '"?', TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes , TMsgDlgBtn.mbCancel], 0) <> mrYes then
+    if TDialogServiceSync.MessageDialog('Delete "Frame' + IntToStr(FSelectedFrame) + '"?', TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes , TMsgDlgBtn.mbCancel], TMsgDlgBtn.mbCancel, 0) <> mrYes then
       Exit;
 
     if TreeView1.Selected <> nil then
@@ -254,7 +254,7 @@ begin
   try
     if (LayersRootItem.Count > 0) and (TreeView1.Selected <> nil) then
     begin
-      if MessageDlg('Delete "' + TreeView1.Selected.Text + '"?', TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes , TMsgDlgBtn.mbCancel], 0) <> mrYes then
+      if TDialogServiceSync.MessageDialog('Delete "' + TreeView1.Selected.Text + '"?', TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes , TMsgDlgBtn.mbCancel], TMsgDlgBtn.mbCancel, 0) <> mrYes then
         Exit;
 
       wIdx := TreeView1.Selected.Index;
@@ -733,6 +733,7 @@ procedure TTimelineDsgnDialog.SelectChild(AChildName: string);
 var i : integer;
     wChild : TTreeViewItem;
 begin
+  wChild := nil;
   try
     for i := 0 to LayersRootItem.Count -1 do
     begin
@@ -740,7 +741,7 @@ begin
       if CompareText(LayersRootItem.Items[i].Text, AChildName) = 0 then
         wChild := LayersRootItem.Items[i];
     end;
-    wChild.Select;
+    if Assigned(wChild) then wChild.Select;
     TreeView1.Repaint;
   except
     On E:Exception do

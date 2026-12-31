@@ -35,6 +35,8 @@ type
     function Find(Frame: Integer): Integer;
     function Sample(Frame: Integer): TMotionPose;
     procedure Put(Frame: Integer; const Pose: TMotionPose; Ease: TMotionEase);
+    function HasKey(Frame: Integer): Boolean;
+    procedure DeleteRange(First, Last: Integer);
     procedure Remove(Frame: Integer);
     procedure InsertHold(Frame: Integer);
     procedure ReadKeys(Reader: TReader);
@@ -43,7 +45,104 @@ type
     property Keys[Index: Integer]: TMotionKey read GetKey; default;
   end;
 
+  TMotionChannels = TArray<TMotionChannel>;
+
+  // Owns copies of authored keys only. Offsets include leading empty cells.
+  TMotionBlock = class
+  private
+    FRows: TArray<TArray<TMotionKey>>;
+    FWidth, FCount: Integer;
+  public
+    constructor Create(const Sources: TMotionChannels; First, Last: Integer);
+    function CanPlace(const Dest: TMotionChannels; Start, Duration: Integer;
+      MovingFrom: Integer = -1): Boolean;
+    function Place(const Dest: TMotionChannels; Start, Duration: Integer;
+      MovingFrom: Integer = -1): Boolean;
+    function Height: Integer;
+    property Width: Integer read FWidth;
+    property Count: Integer read FCount;
+  end;
+
 implementation
+
+constructor TMotionBlock.Create(const Sources: TMotionChannels; First, Last: Integer);
+var
+  R, I, L, N: Integer;
+  K: TMotionKey;
+begin
+  inherited Create;
+  if (First < 0) or (Last < First) or (Last >= MaxMotionFrames) then
+    raise ERangeError.Create('Invalid key selection');
+  FWidth := Last - First + 1;
+  SetLength(FRows, Length(Sources));
+  for R := 0 to High(Sources) do
+  begin
+    L := Sources[R].Find(First - 1) + 1;
+    N := Sources[R].Find(Last) - L + 1;
+    SetLength(FRows[R], N);
+    Inc(FCount, N);
+    for I := 0 to N - 1 do
+    begin
+      K := Sources[R][L + I];
+      Dec(K.Frame, First);
+      FRows[R][I] := K;
+    end;
+  end;
+end;
+
+function TMotionBlock.Height: Integer;
+begin
+  Result := Length(FRows);
+end;
+
+function TMotionBlock.CanPlace(const Dest: TMotionChannels; Start, Duration: Integer;
+  MovingFrom: Integer): Boolean;
+var
+  R, F: Integer;
+  K: TMotionKey;
+begin
+  Result := False;
+  if (Count = 0) or (Length(Dest) <> Height) or (Start < 0) or
+    (Duration < Width) or (Duration > MaxMotionFrames) or
+    (Start > Duration - Width) or (MovingFrom < -1) or
+    (MovingFrom > Duration - Width) then Exit;
+  for R := 0 to High(Dest) do
+  begin
+    if Dest[R] = nil then Exit;
+    if MovingFrom >= 0 then
+    begin
+      // A move is horizontal on the same channels. Refuse stale selections.
+      if Dest[R].Find(MovingFrom + Width - 1) - Dest[R].Find(MovingFrom - 1)
+        <> Length(FRows[R]) then Exit;
+      for K in FRows[R] do
+        if not Dest[R].HasKey(MovingFrom + K.Frame) then Exit;
+    end;
+    for K in FRows[R] do
+    begin
+      F := Start + K.Frame;
+      if (MovingFrom >= 0) and (F >= MovingFrom) and
+         (F < MovingFrom + Width) then Continue;
+      if Dest[R].HasKey(F) then Exit;
+    end;
+  end;
+  Result := True;
+end;
+
+function TMotionBlock.Place(const Dest: TMotionChannels; Start, Duration: Integer;
+  MovingFrom: Integer): Boolean;
+var
+  R: Integer;
+  K: TMotionKey;
+begin
+  Result := CanPlace(Dest, Start, Duration, MovingFrom);
+  if not Result then Exit;
+  for R := 0 to High(Dest) do
+  begin
+    if MovingFrom >= 0 then
+      Dest[R].DeleteRange(MovingFrom, MovingFrom + Width - 1);
+    for K in FRows[R] do Dest[R].Put(Start + K.Frame, K.Pose, K.Ease);
+  end;
+end;
 
 class function TMotionPose.AtXY(AX, AY: Single): TMotionPose;
 begin
@@ -153,6 +252,24 @@ begin
   I := Find(Frame);
   if (I >= 0) and (FKeys[I].Frame = Frame) then FKeys[I] := K
   else FKeys.Insert(I + 1, K);
+end;
+
+function TMotionChannel.HasKey(Frame: Integer): Boolean;
+var
+  I: Integer;
+begin
+  I := Find(Frame);
+  Result := (I >= 0) and (FKeys[I].Frame = Frame);
+end;
+
+procedure TMotionChannel.DeleteRange(First, Last: Integer);
+var
+  L, N: Integer;
+begin
+  if (First < 0) or (Last < First) then Exit;
+  L := Find(First - 1) + 1;
+  N := Find(Last) - L + 1;
+  if N > 0 then FKeys.DeleteRange(L, N);
 end;
 
 procedure TMotionChannel.Remove(Frame: Integer);

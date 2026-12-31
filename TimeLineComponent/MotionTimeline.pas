@@ -41,12 +41,16 @@ type
   TMotionTimeline = class(TComponent)
   private
     FTracks: TMotionTracks;
+    FFrameLabels: TStrings;
     FTimer: TTimer;
     FClock: TStopwatch;
     FFrame, FStart, FFPS, FLength: Integer;
     FLoop, FAutoPlay: Boolean;
     FOnFrame: TNotifyEvent;
     procedure SetTracks(Value: TMotionTracks);
+    procedure SetFrameLabels(Value: TStrings);
+    function RequireLabel(const AName: string): Integer;
+    function GetPlaying: Boolean;
     procedure SetFPS(Value: Integer);
     procedure SetLengthFrames(Value: Integer);
     procedure Tick(Sender: TObject);
@@ -58,11 +62,19 @@ type
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure Seek(Frame: Integer);
+    function TryGetLabelFrame(const AName: string; out Frame: Integer): Boolean;
+    procedure GotoAndPlay(Frame: Integer); overload;
+    procedure GotoAndPlay(const AName: string); overload;
+    procedure GotoAndStop(Frame: Integer); overload;
+    procedure GotoAndStop(const AName: string); overload;
     procedure Play;
     procedure Stop;
     property CurrentFrame: Integer read FFrame;
+    property Playing: Boolean read GetPlaying;
   published
     property Tracks: TMotionTracks read FTracks write SetTracks;
+    // Each entry uses Name=Frame, with the same zero-based numbering as Seek.
+    property FrameLabels: TStrings read FFrameLabels write SetFrameLabels;
     property FrameCount: Integer read FLength write SetLengthFrames default 120;
     property FPS: Integer read FFPS write SetFPS default 24;
     property Loop: Boolean read FLoop write FLoop default True;
@@ -71,6 +83,9 @@ type
   end;
 
 implementation
+
+type
+  TTransformAccess = class(TControl);
 
 constructor TMotionTrack.Create(Collection: TCollection);
 begin
@@ -123,9 +138,9 @@ begin
   if not Assigned(FTarget) then Exit;
   Result.X := FTarget.Position.X;
   Result.Y := FTarget.Position.Y;
-  Result.ScaleX := FTarget.Scale.X;
-  Result.ScaleY := FTarget.Scale.Y;
-  Result.Angle := FTarget.RotationAngle;
+  Result.ScaleX := TTransformAccess(FTarget).Scale.X;
+  Result.ScaleY := TTransformAccess(FTarget).Scale.Y;
+  Result.Angle := TTransformAccess(FTarget).RotationAngle;
   Result.Opacity := FTarget.Opacity;
   Result.Visible := FTarget.Visible;
 end;
@@ -140,9 +155,9 @@ begin
   begin
     if FTarget.Position.X <> P.X then FTarget.Position.X := P.X;
     if FTarget.Position.Y <> P.Y then FTarget.Position.Y := P.Y;
-    if FTarget.Scale.X <> P.ScaleX then FTarget.Scale.X := P.ScaleX;
-    if FTarget.Scale.Y <> P.ScaleY then FTarget.Scale.Y := P.ScaleY;
-    if FTarget.RotationAngle <> P.Angle then FTarget.RotationAngle := P.Angle;
+    if TTransformAccess(FTarget).Scale.X <> P.ScaleX then TTransformAccess(FTarget).Scale.X := P.ScaleX;
+    if TTransformAccess(FTarget).Scale.Y <> P.ScaleY then TTransformAccess(FTarget).Scale.Y := P.ScaleY;
+    if TTransformAccess(FTarget).RotationAngle <> P.Angle then TTransformAccess(FTarget).RotationAngle := P.Angle;
     if FTarget.Opacity <> P.Opacity then FTarget.Opacity := P.Opacity;
   end;
   if FTarget.Visible <> P.Visible then FTarget.Visible := P.Visible;
@@ -174,6 +189,7 @@ constructor TMotionTimeline.Create(AOwner: TComponent);
 begin
   inherited;
   FTracks := TMotionTracks.Create(Self);
+  FFrameLabels := TStringList.Create;
   FLength := 120;
   FFPS := 24;
   FLoop := True;
@@ -185,6 +201,7 @@ end;
 destructor TMotionTimeline.Destroy;
 begin
   FreeAndNil(FTimer);
+  FreeAndNil(FFrameLabels);
   FreeAndNil(FTracks);
   inherited;
 end;
@@ -209,6 +226,48 @@ end;
 procedure TMotionTimeline.SetTracks(Value: TMotionTracks);
 begin
   if Value <> FTracks then FTracks.Assign(Value);
+end;
+
+procedure TMotionTimeline.SetFrameLabels(Value: TStrings);
+begin
+  if Value <> FFrameLabels then FFrameLabels.Assign(Value);
+end;
+
+function TMotionTimeline.TryGetLabelFrame(const AName: string; out Frame: Integer): Boolean;
+var
+  I, Candidate, Separator: Integer;
+  Key, Entry: string;
+begin
+  Result := False;
+  Frame := -1;
+  Key := Trim(AName);
+  if (Key = '') or (Pos('=', Key) <> 0) then Exit;
+  Candidate := -1;
+  // Resolve on demand so in-place Object Inspector edits and duration changes
+  // cannot leave a stale lookup table. Playback ticks never scan this list.
+  for I := 0 to FFrameLabels.Count - 1 do
+  begin
+    Entry := FFrameLabels[I];
+    Separator := Pos('=', Entry);
+    if Separator = 0 then Continue;
+    if not SameText(Trim(Copy(Entry, 1, Separator - 1)), Key) then Continue;
+    if Candidate >= 0 then Exit;
+    if not TryStrToInt(Trim(Copy(Entry, Separator + 1, MaxInt)), Candidate) then Exit;
+    if (Candidate < 0) or (Candidate >= FrameCount) then Exit;
+  end;
+  Frame := Candidate;
+  Result := Frame >= 0;
+end;
+
+function TMotionTimeline.RequireLabel(const AName: string): Integer;
+begin
+  if not TryGetLabelFrame(AName, Result) then
+    raise EArgumentException.CreateFmt('Unknown, ambiguous or invalid frame label "%s"', [AName]);
+end;
+
+function TMotionTimeline.GetPlaying: Boolean;
+begin
+  Result := FTimer.Enabled;
 end;
 
 procedure TMotionTimeline.SetFPS(Value: Integer);
@@ -247,9 +306,31 @@ end;
 procedure TMotionTimeline.Play;
 begin
   if (csDesigning in ComponentState) or FTimer.Enabled then Exit;
-  Seek(FFrame);
+  GotoAndPlay(FFrame);
+end;
+
+procedure TMotionTimeline.GotoAndPlay(Frame: Integer);
+begin
+  Seek(Frame);
+  if (csDesigning in ComponentState) or FTimer.Enabled then Exit;
   RestartClock;
   FTimer.Enabled := True;
+end;
+
+procedure TMotionTimeline.GotoAndPlay(const AName: string);
+begin
+  GotoAndPlay(RequireLabel(AName));
+end;
+
+procedure TMotionTimeline.GotoAndStop(Frame: Integer);
+begin
+  Seek(Frame);
+  Stop;
+end;
+
+procedure TMotionTimeline.GotoAndStop(const AName: string);
+begin
+  GotoAndStop(RequireLabel(AName));
 end;
 
 procedure TMotionTimeline.Stop;

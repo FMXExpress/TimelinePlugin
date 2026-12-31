@@ -15,11 +15,13 @@ uses
 const
   LabelWidth = 148;
   RowHeight = 26;
-  Cell = 16;
+
   EaseNames: array[TMotionEase] of string =
     ('Hold', 'Linear', 'Ease in', 'Ease out', 'Ease in/out');
 
 type
+  TPreviewAccess = class(TMotionTarget);
+
   TEditState = class
     Tracks: TMotionTracks;
     Duration, Row, Frame: Integer;
@@ -44,8 +46,20 @@ type
     FPS, StartFrame: Integer;
     Drag, Scrub, SavedDrag: Boolean;
     Origin: TPoint;
+    Cell: Integer;
+    KeyArea: TRect; // half-open frame / track bounds
+    Clip, Pending: TMotionBlock;
+    CopyDrag, Selecting, ValidDrop: Boolean;
+    GrabFrame, DropFrame: Integer;
+
+
     StartPose: TMotionPose;
     Zoom: Double;
+    FitLeft, FitTop, FitWidth, FitHeight: Double;
+    function Channels(First, N: Integer): TMotionChannels;
+    procedure SingleCell;
+    procedure EditKeys(ID: Integer);
+    procedure DropKeys;
     function Selected: TMotionTrack;
     function CurrentEase: TMotionEase;
     procedure SaveStep;
@@ -97,6 +111,8 @@ end;
 destructor TMotionWindow.Destroy;
 begin
   if Assigned(Timer) then Timer.Enabled := False;
+  Pending.Free;
+  Clip.Free;
   Doc.Free;
   UndoList.Free;
   RedoList.Free;
@@ -141,10 +157,12 @@ var
     Result.OnMouseUp := Up;
   end;
 begin
+  Cell := 16;
   Doc := TEditState.Create;
   Doc.Tracks.Assign(Line.Tracks);
   Doc.Duration := Line.FrameCount;
   FPS := Line.FPS;
+  SingleCell;
   UndoList := THistory.Create(True);
   RedoList := THistory.Create(True);
   Caption := Line.Name + '  /  Motion timeline';
@@ -172,7 +190,7 @@ begin
   Button(Bar,240,78,2,'F5 Extend');
   Button(Bar,322,68,3,'F6 Key');
   Button(Bar,394,76,4,'F7 Blank');
-  Button(Bar,474,76,5,'Clear key');
+  Button(Bar,474,76,5,'Clear keys');
   Easing := TComboBox.Create(Self);
   Easing.Parent := Bar;
   Easing.Style := csDropDownList;
@@ -186,7 +204,8 @@ begin
   Footer := Strip(alBottom, 40);
   Status := TLabel.Create(Self);
   Status.Parent := Footer;
-  Status.SetBounds(10,12,500,20);
+  Status.AutoSize := False;
+  Status.SetBounds(10,12,440,20);
   Onion := TCheckBox.Create(Self);
   Onion.Parent := Footer;
   Onion.SetBounds(550,9,130,23);
@@ -195,6 +214,8 @@ begin
   Button(Footer,680,88,10,'Edit pose');
   Button(Footer,776,88,0,'Cancel',mrCancel);
   Button(Footer,870,92,0,'Apply',mrOk);
+  Button(Footer,458,38,15,'-');
+  Button(Footer,500,38,16,'+');
   Panel := Strip(alBottom, 212);
   Panel.Top := Footer.Top - Panel.Height;
   Scroll := TScrollBar.Create(Self);
@@ -207,6 +228,8 @@ begin
   Rows.Align := alRight;
   Grid := Surface(Panel, PaintGrid);
   Stage := Surface(Self, PaintStage);
+  Grid.ShowHint := True;
+  Grid.Hint := 'Shift+drag selects keys. Drag a key to move, Ctrl+drag to copy. Ctrl+C/X/V edits key blocks.';
   Scroll.OnChange := RefreshPaint;
   Rows.OnChange := RefreshPaint;
   Timer := TTimer.Create(Self);
@@ -233,9 +256,89 @@ begin
   if I >= 0 then Result := Selected.Channel[I].Ease;
 end;
 
+function TMotionWindow.Channels(First, N: Integer): TMotionChannels;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if (First < 0) or (First + N > Doc.Tracks.Count) then Exit;
+  SetLength(Result, N);
+  for I := 0 to N - 1 do Result[I] := Doc.Tracks[First + I].Channel;
+end;
+
+procedure TMotionWindow.SingleCell;
+begin
+  KeyArea := Rect(Doc.Frame, Doc.Row, Doc.Frame + 1, Doc.Row + 1);
+end;
+
+procedure TMotionWindow.EditKeys(ID: Integer);
+var
+  A: TMotionChannels;
+  Ch: TMotionChannel;
+  Block: TMotionBlock;
+begin
+  if Selected = nil then Exit;
+  if ID = 13 then
+  begin
+    if Clip = nil then Exit;
+    A := Channels(Doc.Row, Clip.Height);
+    if not Clip.CanPlace(A, Doc.Frame, Doc.Duration) then
+    begin
+      Status.Caption := 'Paste blocked: occupied keys or insufficient space.';
+      Exit;
+    end;
+    SaveStep;
+    Clip.Place(A, Doc.Frame, Doc.Duration);
+    KeyArea := Rect(Doc.Frame, Doc.Row, Doc.Frame + Clip.Width, Doc.Row + Clip.Height);
+  end
+  else
+  begin
+    A := Channels(KeyArea.Top, KeyArea.Height);
+    Block := TMotionBlock.Create(A, KeyArea.Left, KeyArea.Right - 1);
+    try
+      if Block.Count = 0 then Exit;
+      if ID in [11,12] then
+      begin
+        Clip.Free;
+        Clip := Block;
+        Block := nil;
+      end;
+      if ID in [5,12] then
+      begin
+        SaveStep;
+        for Ch in A do Ch.DeleteRange(KeyArea.Left, KeyArea.Right - 1);
+      end;
+    finally
+      Block.Free;
+    end;
+  end;
+  RefreshView;
+  if ID in [11,12] then Status.Caption := Format('%d keys on clipboard', [Clip.Count]);
+end;
+
+procedure TMotionWindow.DropKeys;
+var
+  Source, Delta: Integer;
+  A: TMotionChannels;
+begin
+  Delta := DropFrame - KeyArea.Left;
+  if (Delta = 0) or not ValidDrop then Exit;
+  Source := KeyArea.Left;
+  if CopyDrag then Source := -1;
+  A := Channels(KeyArea.Top, KeyArea.Height);
+  SaveStep;
+  if Pending.Place(A, DropFrame, Doc.Duration, Source) then
+  begin
+    Inc(KeyArea.Left, Delta);
+    Inc(KeyArea.Right, Delta);
+    Doc.Frame := GrabFrame + Delta;
+  end;
+end;
+
 procedure TMotionWindow.SaveStep;
 begin
   Timer.Enabled := False;
+  if not Drag then FitWidth := 0;
   UndoList.Add(Doc.Clone);
   if UndoList.Count > 64 then UndoList.Delete(0);
   RedoList.Clear;
@@ -244,6 +347,7 @@ end;
 procedure TMotionWindow.Restore(FromList, ToList: THistory);
 begin
   if FromList.Count = 0 then Exit;
+  FitWidth := 0;
   ToList.Add(Doc);
   Doc := FromList.Extract(FromList.Last);
 end;
@@ -266,7 +370,7 @@ begin
   if (Doc.Row < Rows.Position) or (Doc.Row >= Rows.Position + Grid.Height div RowHeight - 1) then
     Rows.Position := Doc.Row;
   Easing.ItemIndex := Ord(CurrentEase);
-  Status.Caption := Format('Frame %d / %d     %d fps     %.2f s     Drag in the outline preview to set a key',
+  Status.Caption := Format('Frame %d / %d     %d fps     %.2f s     Shift+drag selects keys',
     [Doc.Frame + 1, Doc.Duration, FPS, Doc.Frame / FPS]);
   RefreshPaint(nil);
 end;
@@ -279,6 +383,18 @@ var
   Values: TArray<string>;
 begin
   ID := TComponent(Sender).Tag;
+  if ID in [5,11,12,13] then
+  begin
+    Timer.Enabled := False;
+    EditKeys(ID);
+    Exit;
+  end;
+  if ID in [15,16] then
+  begin
+    if ID = 15 then Cell := Max(12, Cell - 4) else Cell := Min(48, Cell + 4);
+    RefreshView;
+    Exit;
+  end;
   if ID = 8 then
   begin
     StartFrame := Doc.Frame;
@@ -308,10 +424,6 @@ begin
       if not P.Visible then P := T.Capture;
       P.Visible := ID = 3;
       T.Channel.Put(Doc.Frame, P, CurrentEase);
-    end;
-    5: begin
-      SaveStep;
-      T.Channel.Remove(Doc.Frame);
     end;
     6: Restore(UndoList, RedoList);
     7: Restore(RedoList, UndoList);
@@ -360,14 +472,34 @@ procedure TMotionWindow.HandleKey(Sender: TObject; var Key: Word; Shift: TShiftS
 var
   ID: Integer;
 begin
-  if Drag or Scrub then Exit;
+  if Drag or Scrub or Assigned(Pending) then Exit;
+  if Targets.DroppedDown or Easing.DroppedDown then Exit;
+  if (Shift = []) and ((Key = VK_HOME) or (Key = VK_END) or
+     (Key = VK_OEM_COMMA) or (Key = VK_OEM_PERIOD)) then
+  begin
+    Timer.Enabled := False;
+    case Key of
+      VK_HOME: Doc.Frame := 0;
+      VK_END: Doc.Frame := Doc.Duration - 1;
+      VK_OEM_COMMA: Doc.Frame := Max(0, Doc.Frame - 1);
+      VK_OEM_PERIOD: Doc.Frame := Min(Doc.Duration - 1, Doc.Frame + 1);
+    end;
+    Key := 0;
+    SingleCell;
+    RefreshView;
+    Exit;
+  end;
   if Shift = [ssCtrl] then
     case Key of
+      Ord('C'): ID := 11;
+      Ord('X'): ID := 12;
+      Ord('V'): ID := 13;
       Ord('Z'): ID := 6;
       Ord('Y'): ID := 7;
     else Exit end
   else if Shift = [] then
     case Key of
+      VK_DELETE: ID := 5;
       VK_F5: ID := 2;
       VK_F6: ID := 3;
       VK_F7: ID := 4;
@@ -382,6 +514,7 @@ end;
 procedure TMotionWindow.Tick(Sender: TObject);
 begin
   Doc.Frame := (StartFrame + Clock.ElapsedMilliseconds * FPS div 1000) mod Doc.Duration;
+  SingleCell;
   RefreshView;
 end;
 
@@ -423,6 +556,12 @@ begin
         if (K + 1 < A.Count) and A[K+1].Pose.Visible and (A[K].Ease <> meHold) then
           C.Brush.Color := $DBA789;
       end;
+      if KeyArea.Contains(Point(F,I)) then C.Brush.Color := $AD8045;
+      if Assigned(Pending) and (I >= KeyArea.Top) and (I < KeyArea.Bottom)
+        and (F >= DropFrame) and (F < DropFrame + KeyArea.Width) then
+      begin
+        if ValidDrop then C.Brush.Color := $83C765 else C.Brush.Color := $6757D8;
+      end;
       if (F = Doc.Frame) and (I = Doc.Row) then C.Brush.Color := $64C9FF;
       C.FillRect(Rect(X,Y,X+Cell-1,Y+RowHeight-1));
       if (K >= 0) and (A[K].Frame = F) then
@@ -441,80 +580,192 @@ begin
 end;
 
 procedure TMotionWindow.PaintStage(Sender: TObject);
+const
+  Paper = $332B25;
 var
   C: TCanvas;
-  I: Integer;
-  T: TMotionTrack;
-  W,H: Double;
+  I, BaseX, BaseY: Integer;
+
+  procedure FitDocument;
+  var
+    Row, J: Integer;
+    T: TMotionTrack;
+    A: TMotionChannel;
+    K: TMotionKey;
+    P: TMotionPose;
+    RightEdge, BottomEdge, W, H, CX, CY, Radius: Double;
+    Rotates: Boolean;
+  begin
+    FitLeft := 0;
+    FitTop := 0;
+    RightEdge := 640;
+    BottomEdge := 360;
+    for Row := 0 to Doc.Tracks.Count - 1 do
+    begin
+      T := Doc.Tracks[Row];
+      if T.Target = nil then Continue;
+      A := T.Channel;
+      for J := 0 to A.Count - 1 do
+      begin
+        K := A[J];
+        P := K.Pose;
+        if not P.Visible then Continue;
+        W := T.Target.Width * P.ScaleX;
+        H := T.Target.Height * P.ScaleY;
+        // Bound both ends of a rotation tween with circles. This also
+        // encloses intermediate angles without visiting every frame.
+        Rotates := (P.Angle <> 0) or
+          ((J > 0) and (A[J-1].Ease <> meHold) and (A[J-1].Pose.Angle <> 0)) or
+          ((J+1 < A.Count) and (K.Ease <> meHold) and (A[J+1].Pose.Angle <> 0));
+        if Rotates then
+        begin
+          CX := W * TPreviewAccess(T.Target).RotationCenter.X;
+          CY := H * TPreviewAccess(T.Target).RotationCenter.Y;
+          Radius := Hypot(Max(Abs(CX), Abs(W-CX)), Max(Abs(CY), Abs(H-CY)));
+          FitLeft := Min(FitLeft, P.X + CX - Radius);
+          FitTop := Min(FitTop, P.Y + CY - Radius);
+          RightEdge := Max(RightEdge, P.X + CX + Radius);
+          BottomEdge := Max(BottomEdge, P.Y + CY + Radius);
+        end
+        else
+        begin
+          FitLeft := Min(FitLeft, P.X + Min(0.0,W));
+          FitTop := Min(FitTop, P.Y + Min(0.0,H));
+          RightEdge := Max(RightEdge, P.X + Max(0.0,W));
+          BottomEdge := Max(BottomEdge, P.Y + Max(0.0,H));
+        end;
+      end;
+    end;
+    FitWidth := RightEdge - FitLeft;
+    FitHeight := BottomEdge - FitTop;
+  end;
+
   procedure Outline(Index, Frame: Integer; Color: TColor);
   var
     P: TMotionPose;
     Target: TMotionTarget;
-    X,Y,DX,DY: Integer;
+    Corners: array[0..3] of TPoint;
+    W, H, CX, CY, Sine, Cosine, Strength, Angle: Double;
+    Ink: TColor;
+    Caption: string;
+    function Vertex(X, Y: Double): TPoint;
+    begin
+      Result.X := BaseX + Round((P.X - FitLeft + CX +
+        (X-CX)*Cosine - (Y-CY)*Sine) * Zoom);
+      Result.Y := BaseY + Round((P.Y - FitTop + CY +
+        (X-CX)*Sine + (Y-CY)*Cosine) * Zoom);
+    end;
+    function Tint(Channel, Background: Byte): Byte;
+    begin
+      Result := Round(Background + (Channel - Integer(Background)) * Strength);
+    end;
   begin
     if (Frame < 0) or (Frame >= Doc.Duration) then Exit;
     Target := Doc.Tracks[Index].Target;
     if Target = nil then Exit;
     P := Doc.Tracks[Index].Channel.Sample(Frame);
     if not P.Visible then Exit;
-    X := 16 + Round(P.X * Zoom);
-    Y := 16 + Round(P.Y * Zoom);
-    DX := Max(2, Round(Target.Width * Abs(P.ScaleX) * Zoom));
-    DY := Max(2, Round(Target.Height * Abs(P.ScaleY) * Zoom));
-    C.Pen.Color := Color;
+    W := Target.Width * P.ScaleX;
+    H := Target.Height * P.ScaleY;
+    CX := W * TPreviewAccess(Target).RotationCenter.X;
+    CY := H * TPreviewAccess(Target).RotationCenter.Y;
+    Angle := DegToRad(P.Angle);
+    Sine := Sin(Angle);
+    Cosine := Cos(Angle);
+    Corners[0] := Vertex(0,0);
+    Corners[1] := Vertex(W,0);
+    Corners[2] := Vertex(W,H);
+    Corners[3] := Vertex(0,H);
+    // Keep transparent keys discoverable in the editor.
+    Strength := 0.20 + 0.80 * EnsureRange(P.Opacity, 0.0, 1.0);
+    Ink := RGB(Tint(GetRValue(Color), GetRValue(Paper)),
+      Tint(GetGValue(Color), GetGValue(Paper)), Tint(GetBValue(Color), GetBValue(Paper)));
+    C.Pen.Color := Ink;
     C.Brush.Style := bsClear;
-    C.Rectangle(X,Y,X+DX,Y+DY);
-    C.Font.Color := Color;
-    C.TextOut(X+3,Y+3,Target.Name);
+    C.Polygon(Corners);
+    if Frame = Doc.Frame then
+    begin
+      Caption := Target.Name;
+      if P.Opacity < 1 then Caption := Caption + Format(' %d%%', [Round(P.Opacity*100)]);
+      C.Font.Color := Ink;
+      C.TextOut(Corners[0].X+3,Corners[0].Y+3,Caption);
+    end;
     C.Brush.Style := bsSolid;
   end;
 begin
   C := Stage.Canvas;
   C.Brush.Color := $211C19;
   C.FillRect(Stage.ClientRect);
-  W := 640;
-  H := 360;
-  for I := 0 to Doc.Tracks.Count - 1 do
-  begin
-    T := Doc.Tracks[I];
-    if T.Target = nil then Continue;
-    W := Max(W, T.Target.Position.X + T.Target.Width + 20);
-    H := Max(H, T.Target.Position.Y + T.Target.Height + 20);
-  end;
-  Zoom := Max(0.01, Min((Stage.Width - 32) / W, (Stage.Height - 32) / H));
-  C.Brush.Color := $332B25;
-  C.FillRect(Rect(16,16,16+Round(W*Zoom),16+Round(H*Zoom)));
+  if (Stage.Width <= 32) or (Stage.Height <= 32) then Exit;
+  if (FitWidth <= 0) and not Drag then FitDocument;
+  if FitWidth <= 0 then Exit;
+  Zoom := Min((Stage.Width - 32) / FitWidth, (Stage.Height - 32) / FitHeight);
+  BaseX := (Stage.Width - Round(FitWidth * Zoom)) div 2;
+  BaseY := (Stage.Height - Round(FitHeight * Zoom)) div 2;
+  C.Brush.Color := Paper;
+  C.FillRect(Rect(BaseX,BaseY,Stage.Width-BaseX,Stage.Height-BaseY));
   if Doc.Tracks.Count = 0 then
   begin
     C.Font.Color := clWhite;
-    C.TextOut(32,32,'Choose a control above and click + Track.');
+    C.TextOut(BaseX+16,BaseY+16,'Choose a control above and click + Track.');
   end;
-  for I := 0 to Doc.Tracks.Count - 1 do
-  begin
-    if Onion.Checked then
+  if Onion.Checked then
+    for I := 0 to Doc.Tracks.Count - 1 do
     begin
       Outline(I,Doc.Frame-1,$8079DF);
       Outline(I,Doc.Frame+1,$E6AF67);
     end;
-    if I = Doc.Row then Outline(I,Doc.Frame,$64C9FF)
-    else Outline(I,Doc.Frame,$DBD5CA);
-  end;
+  for I := 0 to Doc.Tracks.Count - 1 do
+    if I <> Doc.Row then Outline(I,Doc.Frame,$DBD5CA);
+  if Selected <> nil then Outline(Doc.Row,Doc.Frame,$64C9FF);
 end;
 
 procedure TMotionWindow.Down(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
 var
-  R: Integer;
+  R,F: Integer;
 begin
   if Button <> mbLeft then Exit;
+  FreeAndNil(Pending);
   Timer.Enabled := False;
   Drag := False;
   Scrub := False;
   if Sender = Grid then
   begin
     R := Rows.Position + Y div RowHeight - 1;
+    F := EnsureRange(Scroll.Position + (X - LabelWidth) div Cell, 0, Doc.Duration - 1);
+    if (Y >= RowHeight) and (R < Doc.Tracks.Count) and (X >= LabelWidth) then
+    begin
+      if ssShift in Shift then
+      begin
+        Selecting := True;
+        Scrub := True;
+        MovePointer(Sender, Shift + [ssLeft], X, Y);
+        Exit;
+      end;
+      if not KeyArea.Contains(Point(F,R)) then KeyArea := Rect(F,R,F+1,R+1);
+      Doc.Row := R;
+      Doc.Frame := F;
+      if Selected.Channel.HasKey(F) then
+      begin
+        Pending := TMotionBlock.Create(Channels(KeyArea.Top, KeyArea.Height),
+          KeyArea.Left, KeyArea.Right - 1);
+        GrabFrame := F;
+        DropFrame := KeyArea.Left;
+        ValidDrop := True;
+        CopyDrag := ssCtrl in Shift;
+        RefreshView;
+        Exit;
+      end;
+    end;
     if (Y >= RowHeight) and (R < Doc.Tracks.Count) then Doc.Row := R;
     Scrub := X >= LabelWidth;
-    if Scrub then MovePointer(Sender,Shift,X,Y) else RefreshView;
+    Selecting := False;
+    if Scrub then MovePointer(Sender,Shift + [ssLeft],X,Y)
+    else
+    begin
+      SingleCell;
+      RefreshView;
+    end;
   end
   else if (Selected <> nil) and (Selected.Target <> nil) and (Zoom > 0) then
   begin
@@ -529,15 +780,43 @@ end;
 procedure TMotionWindow.MovePointer(Sender: TObject; Shift: TShiftState; X,Y: Integer);
 var
   P: TMotionPose;
+  F, R, Source: Integer;
 begin
   if not (ssLeft in Shift) then
   begin
     Drag := False;
     Scrub := False;
+    if Assigned(Pending) then
+    begin
+      FreeAndNil(Pending);
+      Grid.Invalidate;
+    end;
     Exit;
   end;
-  if Scrub and (Sender = Grid) then
-    Doc.Frame := EnsureRange(Scroll.Position + (X - LabelWidth) div Cell, 0, Doc.Duration - 1)
+  if (Sender = Grid) and (Scrub or Assigned(Pending)) then
+  begin
+    F := EnsureRange(Scroll.Position + (X - LabelWidth) div Cell, 0, Doc.Duration - 1);
+    if Assigned(Pending) then
+    begin
+      DropFrame := KeyArea.Left + F - GrabFrame;
+      Source := KeyArea.Left;
+      if CopyDrag then Source := -1;
+      ValidDrop := Pending.CanPlace(Channels(KeyArea.Top, KeyArea.Height),
+        DropFrame, Doc.Duration, Source);
+      Grid.Invalidate;
+      Exit;
+    end;
+    if Selecting then
+    begin
+      R := EnsureRange(Rows.Position + Y div RowHeight - 1, 0, Doc.Tracks.Count - 1);
+      KeyArea := Rect(Min(F,Doc.Frame),Min(R,Doc.Row),Max(F,Doc.Frame)+1,Max(R,Doc.Row)+1);
+    end
+    else
+    begin
+      Doc.Frame := F;
+      SingleCell;
+    end;
+  end
   else if Drag and (Sender = Stage) then
   begin
     if not SavedDrag then
@@ -556,8 +835,25 @@ end;
 
 procedure TMotionWindow.Up(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
 begin
+  if Button <> mbLeft then Exit;
+  if Drag and SavedDrag then
+  begin
+    FitWidth := 0;
+    Stage.Invalidate;
+  end;
   Drag := False;
   Scrub := False;
+  if Assigned(Pending) then
+  begin
+    try
+      MovePointer(Sender, Shift + [ssLeft], X, Y);
+      DropKeys;
+    finally
+      FreeAndNil(Pending);
+      RefreshView;
+    end;
+    if not ValidDrop then Status.Caption := 'Drop blocked: occupied keys or insufficient space.';
+  end;
 end;
 
 procedure TMotionComponentEditor.Edit;

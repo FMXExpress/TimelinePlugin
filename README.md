@@ -33,9 +33,22 @@ Cancel discards it. Save and reopen the form to check the result.
 | F5 | Extend the selected track by shifting later keys one frame and lengthening the document. Inside a tween this stretches its timing. |
 | F6 | Capture the evaluated pose as a key. On a blank, start with the bound control's pose. |
 | F7 | Start a blank span until the next visible key. |
-| Clear key | Remove the key at the cursor. An empty track leaves the control untouched at runtime. |
+| Shift+click or Shift+drag | Select a rectangle from the current track and playhead. |
+| Drag a key / Ctrl+drag | Move / duplicate the selected keys horizontally. A green preview indicates a valid drop. |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy, cut or paste authored keys across tracks. Paste starts at the current track and frame. |
+| Home / End | Go to the first or last frame. |
+| Comma / period | Step one frame backward or forward. |
+| Minus / plus buttons | Zoom the frame grid. |
+| Delete / Clear keys | Remove selected keys. An empty track leaves the control untouched at runtime. |
 | Ctrl+Z / Ctrl+Y | Undo or redo within the open editor. A drag is one step. Up to 64 snapshots are retained. |
 | Drop track | Remove the binding and its keys from the draft. The FMX control stays on the form. |
+
+The editor keeps a private key clipboard for the current session. It preserves
+relative spacing, blank keys, empty rows, poses and outgoing easing. Empty
+cells never overwrite destination keys. Copying part of a tween copies only
+the authored keys in that range. No extra keys are sampled at the edges.
+A collision on any track blocks the entire edit. Extend the document or add
+tracks before pasting beyond its bounds.
 
 ## Runtime
 
@@ -61,11 +74,26 @@ frame. The elapsed-time clock can skip intermediate frames during stalls.
 Do not use this event for actions that must run on every crossed frame.
 FrameCount supports 1 to 1,000,000. Shortening it preserves out-of-range keys.
 
+### Named frames
+
+Edit FrameLabels in the Object Inspector, one name and zero-based index per
+line. Names ignore case. Labels stay at absolute frame numbers while retiming.
+
+```pascal
+Motion.FrameLabels.Values['Contact'] := '30';
+Motion.GotoAndStop('contact'); // editor frame 31
+Motion.GotoAndPlay(0);
+```
+
+TryGetLabelFrame returns False for unknown, duplicate or invalid entries.
+Jumping to an invalid name raises EArgumentException without changing playback.
+
 ## Current scope
 
 The new editor is a modal VCL component editor. The original timeline keeps
-its dock. The preview uses parent-local outlines, including scale and position.
-It does not reproduce nested transforms, rotation, opacity, clipping, styles
+its dock. The preview uses parent-local outlines, including rotation and signed scale.
+Opacity dims the outline to a minimum of 20% for editing. The preview does
+not reproduce nested transforms, clipping, styles
 or live control rendering. Runtime applies all six numeric channels and
 visibility. Prefer controls in one parent with Align=None. The preview loops
 independently of the runtime Loop property. Animation editing uses a separate
