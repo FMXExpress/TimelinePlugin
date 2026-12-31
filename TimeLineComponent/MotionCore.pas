@@ -9,6 +9,13 @@ const
   MaxMotionFrames = 1000000;
 
 type
+  TMotionRange = record
+    First, Last: Integer;
+    procedure Reset(Duration: Integer);
+    procedure Clamp(Duration: Integer);
+    function FrameAt(Start: Integer; ElapsedMS: Int64; FPS: Integer): Integer;
+  end;
+
   TMotionEase = (meHold, meLinear, meIn, meOut, meInOut, meCustom);
 
   TMotionCurve = record
@@ -77,6 +84,40 @@ type
   end;
 
 implementation
+
+procedure TMotionRange.Reset(Duration: Integer);
+begin
+  if (Duration < 1) or (Duration > MaxMotionFrames) then
+    raise ERangeError.Create('Invalid timeline duration');
+  First := 0;
+  Last := Duration - 1;
+end;
+
+procedure TMotionRange.Clamp(Duration: Integer);
+begin
+  if (Duration < 1) or (Duration > MaxMotionFrames) then
+    raise ERangeError.Create('Invalid timeline duration');
+  if First < 0 then First := 0;
+  if First >= Duration then First := Duration - 1;
+  if Last < First then Last := First;
+  if Last >= Duration then Last := Duration - 1;
+end;
+
+function TMotionRange.FrameAt(Start: Integer; ElapsedMS: Int64; FPS: Integer): Integer;
+var
+  Span, Advance: Int64;
+begin
+  if (First < 0) or (Last < First) or (Last >= MaxMotionFrames) then
+    raise ERangeError.Create('Invalid playback range');
+  if (ElapsedMS < 0) or (FPS < 1) then
+    raise ERangeError.Create('Invalid playback clock');
+  if (Start < First) or (Start > Last) then Start := First;
+  Span := Last - First + 1;
+  // Span whole seconds always advances by an integral number of loops.
+  // Reduce before multiplying to keep even a long-running clock in Int64.
+  Advance := ((ElapsedMS mod (Span * 1000)) * FPS) div 1000;
+  Result := First + Integer((Start - First + Advance) mod Span);
+end;
 
 class function TMotionCurve.Standard: TMotionCurve;
 begin

@@ -16,7 +16,7 @@ implementation
 uses
   Winapi.Windows, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
-  Vcl.ExtCtrls, Vcl.StdCtrls,
+  Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus,
   MotionCore, MotionCurveEditor, MotionPreview, MotionPresets;
 
 const
@@ -58,7 +58,11 @@ type
     Scroll, Rows: TScrollBar;
     Targets, Easing: TComboBox;
     Status: TLabel;
-    Onion: TCheckBox;
+    Onion, Solo: TCheckBox;
+    Playback: TMotionRange;
+    Limited: Boolean;
+    RangeDrag: Integer;
+    FrameMenu: TPopupMenu;
     Timer: TTimer;
     Clock: TStopwatch;
     FPS, StartFrame: Integer;
@@ -92,6 +96,8 @@ type
     procedure SaveStep;
     procedure Restore(FromList, ToList: THistory);
     procedure RefreshView;
+    procedure PreviewOptions(Sender: TObject);
+    procedure UpdatePreview;
     procedure ActionClick(Sender: TObject);
     procedure ChangeEase(Sender: TObject);
     procedure HandleKey(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -254,6 +260,7 @@ begin
   RedoList.Clear;
   Doc.Tracks.Assign(Source.Tracks);
   Doc.Duration := Source.FrameCount;
+  Limited := False;
   FPS := Source.FPS;
   Doc.Row := 0;
   Doc.Frame := 0;
@@ -331,6 +338,16 @@ var
     B.ModalResult := Modal;
     if Modal = 0 then B.OnClick := ActionClick;
     B.Cancel := Modal = mrCancel;
+  end;
+  procedure Command(const Caption: string; ID: Integer);
+  var
+    Item: TMenuItem;
+  begin
+    Item := TMenuItem.Create(FrameMenu);
+    Item.Caption := Caption;
+    Item.Tag := ID;
+    if ID <> 0 then Item.OnClick := ActionClick;
+    FrameMenu.Items.Add(Item);
   end;
   function Surface(Host: TWinControl; Draw: TNotifyEvent): TPaintBox;
   begin
@@ -427,6 +444,15 @@ begin
   PathMode.Caption := 'Drag motion path';
   PathMode.OnClick := RefreshPaint;
   Button(Bar,540,105,28,'Straighten');
+  Button(Bar,653,66,29,'Mark in');
+  Button(Bar,722,72,30,'Mark out');
+  Button(Bar,797,81,31,'Full range');
+  Solo := TCheckBox.Create(Self);
+  Solo.Parent := Bar;
+  Solo.Name := 'SoloTrack';
+  Solo.SetBounds(885,8,90,24);
+  Solo.Caption := 'Solo track';
+  Solo.OnClick := PreviewOptions;
   Footer := Strip(alBottom, 40);
   Status := TLabel.Create(Self);
   Status.Parent := Footer;
@@ -436,7 +462,8 @@ begin
   Onion.Parent := Footer;
   Onion.SetBounds(550,9,130,23);
   Onion.Caption := 'Onion skin';
-  Onion.OnClick := RefreshPaint;
+  Onion.Name := 'OnionSkin';
+  Onion.OnClick := PreviewOptions;
   Button(Footer,680,88,10,'Edit pose');
   if Embedded then
   begin
@@ -467,6 +494,25 @@ begin
   Rows.Align := alRight;
   Grid := Surface(Panel, PaintGrid);
   Stage := Surface(Self, PaintStage);
+  FrameMenu := TPopupMenu.Create(Self);
+  Command('Extend frame (F5)',2);
+  Command('Insert key (F6)',3);
+  Command('Blank key (F7)',4);
+  Command('Clear keys',5);
+  Command('-',0);
+  Command('Cut keys',12);
+  Command('Copy keys',11);
+  Command('Paste keys',13);
+  Command('-',0);
+  Command('Edit pose...',10);
+  Command('Edit easing...',22);
+  Command('Straighten path',28);
+  Command('-',0);
+  Command('Loop selection',32);
+  Command('Mark in',29);
+  Command('Mark out',30);
+  Command('Full range',31);
+  Grid.PopupMenu := FrameMenu;
   Grid.Name := 'FrameGrid';
   Stage.Name := 'MotionStage';
   Grid.ShowHint := True;
@@ -646,10 +692,29 @@ begin
   Stage.Invalidate;
 end;
 
+procedure TMotionWindow.PreviewOptions(Sender: TObject);
+begin
+  if Assigned(Preview) and Preview.Visible then UpdatePreview;
+  RefreshPaint(nil);
+end;
+
+procedure TMotionWindow.UpdatePreview;
+var
+  Row, Depth: Integer;
+begin
+  if Preview = nil then Exit;
+  Row := -1;
+  if Solo.Checked then Row := Doc.Row;
+  Depth := 0;
+  if Onion.Checked then Depth := 2;
+  Preview.ShowFrame(Doc.Tracks, Doc.Frame, Row, Depth, Doc.Duration);
+end;
+
 procedure TMotionWindow.RefreshView;
 var
   N: Integer;
 begin
+  if Limited then Playback.Clamp(Doc.Duration) else Playback.Reset(Doc.Duration);
   Scroll.Max := Doc.Duration - 1;
   Rows.Max := Max(0, Doc.Tracks.Count - 1);
   N := Max(1, (Grid.Width - LabelWidth) div Cell);
@@ -661,10 +726,13 @@ begin
   Easing.ItemIndex := Ord(CurrentEase);
   Status.Caption := Format('Frame %d / %d     %d fps     %.2f s     Shift+drag selects keys',
     [Doc.Frame + 1, Doc.Duration, FPS, Doc.Frame / FPS]);
+  if Limited then
+    Status.Caption := Format('Frame %d / %d     %d fps     Loop %d - %d',
+      [Doc.Frame+1,Doc.Duration,FPS,Playback.First+1,Playback.Last+1]);
   if Dirty and Embedded then Status.Caption := '* ' + Status.Caption;
   if Embedded and Assigned(AutoKey) and AutoKey.Checked and
     ((LastFrame <> Doc.Frame) or (Selected = nil) or (LastTarget <> Selected.Target)) then Monitor(nil);
-  if Assigned(Preview) and Preview.Visible then Preview.ShowFrame(Doc.Tracks, Doc.Frame);
+  if Assigned(Preview) and Preview.Visible then UpdatePreview;
   RefreshPaint(nil);
 end;
 
@@ -738,6 +806,12 @@ begin
   end;
   if ID = 8 then
   begin
+    if not Timer.Enabled then
+    begin
+      Doc.Frame := Playback.FrameAt(Doc.Frame,0,FPS);
+      SingleCell;
+      RefreshView;
+    end;
     StartFrame := Doc.Frame;
     Clock := TStopwatch.StartNew;
     Timer.Enabled := not Timer.Enabled;
@@ -745,6 +819,25 @@ begin
   end;
   Timer.Enabled := False;
   case ID of
+    29..32: begin
+      Limited := ID <> 31;
+      case ID of
+        29: begin
+          Playback.First := Doc.Frame;
+          Playback.Last := Max(Playback.First,Playback.Last);
+        end;
+        30: begin
+          Playback.Last := Doc.Frame;
+          Playback.First := Min(Playback.First,Playback.Last);
+        end;
+        32: begin
+          Playback.First := KeyArea.Left;
+          Playback.Last := KeyArea.Right - 1;
+        end;
+      end;
+      RefreshView;
+      Exit;
+    end;
     27: begin
       InsertPreset;
       Exit;
@@ -760,7 +853,7 @@ begin
     end;
     23: begin
       if Preview = nil then Preview := TMotionPreview.Create(Self);
-      Preview.ShowFrame(Doc.Tracks, Doc.Frame);
+      UpdatePreview;
       Exit;
     end;
     24: begin
@@ -938,8 +1031,12 @@ begin
 end;
 
 procedure TMotionWindow.Tick(Sender: TObject);
+var
+  NextFrame: Integer;
 begin
-  Doc.Frame := (StartFrame + Clock.ElapsedMilliseconds * FPS div 1000) mod Doc.Duration;
+  NextFrame := Playback.FrameAt(StartFrame,Clock.ElapsedMilliseconds,FPS);
+  if NextFrame = Doc.Frame then Exit;
+  Doc.Frame := NextFrame;
   SingleCell;
   RefreshView;
 end;
@@ -1099,6 +1196,16 @@ begin
     end;
     DrawSpans(A,Y);
   end;
+  if Limited then
+  begin
+    C.Brush.Color := $72DFAC;
+    X := LabelWidth + (Playback.First - First) * Cell;
+    R := LabelWidth + (Playback.Last - First + 1) * Cell;
+    if (X < Grid.Width) and (R > LabelWidth) then
+      C.FillRect(Rect(Max(LabelWidth,X),RowHeight-3,Min(R,Grid.Width),RowHeight));
+    if X >= LabelWidth then C.FillRect(Rect(X,RowHeight-10,X+6,RowHeight));
+    if R > LabelWidth then C.FillRect(Rect(R-6,RowHeight-10,R,RowHeight));
+  end;
   if (Doc.Frame < First) or (Doc.Frame > Last) then Exit;
   R := LabelWidth + (Doc.Frame - First) * Cell;
   C.Brush.Color := $5646F4;
@@ -1226,7 +1333,7 @@ var
     end;
   begin
     if (Frame < 0) or (Frame >= Doc.Duration) then Exit;
-    if Doc.Tracks[Index].Hidden then Exit;
+    if Doc.Tracks[Index].Hidden or (Solo.Checked and (Index <> Doc.Row)) then Exit;
     Target := Doc.Tracks[Index].Target;
     if Target = nil then Exit;
     P := Doc.Tracks[Index].Channel.Sample(Frame);
@@ -1278,6 +1385,8 @@ begin
   if Onion.Checked then
     for I := 0 to Doc.Tracks.Count - 1 do
     begin
+      Outline(I,Doc.Frame-2,$56497D);
+      Outline(I,Doc.Frame+2,$836642);
       Outline(I,Doc.Frame-1,$8079DF);
       Outline(I,Doc.Frame+1,$E6AF67);
     end;
@@ -1291,7 +1400,8 @@ procedure TMotionWindow.Down(Sender: TObject; Button: TMouseButton; Shift: TShif
 var
   R,F: Integer;
 begin
-  if Button <> mbLeft then Exit;
+  if (Button <> mbLeft) and not ((Sender = Grid) and (Button = mbRight)) then Exit;
+  RangeDrag := 0;
   FreeAndNil(Pending);
   Timer.Enabled := False;
   Drag := False;
@@ -1300,6 +1410,38 @@ begin
   begin
     R := Rows.Position + Y div RowHeight - 1;
     F := EnsureRange(Scroll.Position + (X - LabelWidth) div Cell, 0, Doc.Duration - 1);
+    if Button = mbRight then
+    begin
+      if (Y >= RowHeight) and (R < Doc.Tracks.Count) and (X >= LabelWidth)
+        and not KeyArea.Contains(Point(F,R)) then
+      begin
+        Doc.Row := R;
+        Doc.Frame := F;
+        SingleCell;
+      end
+      else if (Y < RowHeight) and (X >= LabelWidth) then
+      begin
+        Doc.Frame := F;
+        SingleCell;
+      end
+      else if (X < LabelWidth) and (R >= 0) and (R < Doc.Tracks.Count) then
+      begin
+        Doc.Row := R;
+        SingleCell;
+      end;
+      RefreshView;
+      Exit;
+    end;
+    if Limited and (Y < RowHeight) and (Y >= RowHeight-10) and (X >= LabelWidth) then
+    begin
+      if (F = Playback.First) and ((X-LabelWidth) mod Cell < 6) then RangeDrag := 1
+      else if (F = Playback.Last) and ((X-LabelWidth) mod Cell >= Cell-6) then RangeDrag := 2;
+      if RangeDrag <> 0 then
+      begin
+        Scrub := True;
+        Exit;
+      end;
+    end;
     if (Y >= RowHeight) and (R < Doc.Tracks.Count) and (X >= LabelWidth) then
     begin
       if ssShift in Shift then
@@ -1389,7 +1531,14 @@ begin
       Grid.Invalidate;
       Exit;
     end;
-    if Selecting then
+    if RangeDrag <> 0 then
+    begin
+      if RangeDrag = 1 then Playback.First := Min(F,Playback.Last)
+      else Playback.Last := Max(F,Playback.First);
+      Doc.Frame := EnsureRange(F,Playback.First,Playback.Last);
+      SingleCell;
+    end
+    else if Selecting then
     begin
       R := EnsureRange(Rows.Position + Y div RowHeight - 1, 0, Doc.Tracks.Count - 1);
       KeyArea := Rect(Min(F,Doc.Frame),Min(R,Doc.Row),Max(F,Doc.Frame)+1,Max(R,Doc.Row)+1);
@@ -1429,6 +1578,7 @@ end;
 procedure TMotionWindow.Up(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
 begin
   if Button <> mbLeft then Exit;
+  RangeDrag := 0;
   if Drag and SavedDrag then
   begin
     FitWidth := 0;

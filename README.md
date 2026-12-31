@@ -50,6 +50,25 @@ the authored keys in that range. No extra keys are sampled at the edges.
 A collision on any track blocks the entire edit. Extend the document or add
 tracks before pasting beyond its bounds.
 
+## Review a section
+
+Scrub to a start frame and click **Mark in**, then scrub to the end and click
+**Mark out**. Both endpoints play. Drag the green handles along the bottom
+of the ruler to adjust the bounds. For a faster setup, Shift-select a frame
+range and right-click inside the selection to choose **Loop selection**.
+Press Enter to play. Playback starts at the first marked frame if the
+playhead is outside the range. **Full range** clears both markers.
+
+Right-click a frame cell to access key creation, cut/copy/paste, pose,
+easing and path commands. Right-clicking inside a selection preserves it.
+
+**Solo track** isolates the selected row in both previews. **Onion skin**
+shows the two neighboring frames on either side of the playhead. The inline
+stage uses tinted outlines. The FMX preview uses translucent visual copies
+at 35% and 16% opacity, skipping repeated held poses. Solo, onion skin and
+loop bounds are local to the editor session. They do not change runtime
+visibility, duration, playback position or saved animation data.
+
 ## Tracks and custom easing
 
 Click a track name to select the row. Rename changes the track caption without

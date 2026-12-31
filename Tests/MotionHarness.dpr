@@ -45,6 +45,53 @@ begin
   raise Exception.Create('Button missing: ' + Title);
 end;
 
+function NamedCheckBox(F: Vcl.Forms.TForm; const Name: string): TCheckBox;
+begin
+  Result := F.FindComponent(Name) as TCheckBox;
+  Check(Assigned(Result), 'Checkbox missing: ' + Name);
+end;
+
+procedure TestPreviewControls(Editor: Vcl.Forms.TForm; Line: TMotionTimeline);
+var
+  Grid, Stage: TPaintBox;
+  Solo, Onion: TCheckBox;
+  OriginalFrame: Integer;
+  procedure Scrub(Frame: Integer);
+  var
+    X: Integer;
+  begin
+    X := 156 + 16 * Frame;
+    Grid.OnMouseDown(Grid, mbLeft, [ssLeft], X, 10);
+    Grid.OnMouseUp(Grid, mbLeft, [], X, 10);
+  end;
+begin
+  Grid := Editor.FindComponent('FrameGrid') as TPaintBox;
+  Stage := Editor.FindComponent('MotionStage') as TPaintBox;
+  Check(Assigned(Grid) and Assigned(Stage), 'Embedded surfaces missing');
+  Solo := NamedCheckBox(Editor, 'SoloTrack');
+  Onion := NamedCheckBox(Editor, 'OnionSkin');
+  OriginalFrame := Line.CurrentFrame;
+  Press(Editor, 'FMX preview');
+  Scrub(3);
+  Press(Editor, 'Mark in');
+  Scrub(9);
+  Press(Editor, 'Mark out');
+  Scrub(6);
+  Solo.Checked := True;
+  Onion.Checked := True;
+  Grid.Repaint;
+  Stage.Repaint;
+  Check(not MotionPanelDirty(Editor), 'Preview controls marked draft dirty');
+  Press(Editor, 'Play / II');
+  Press(Editor, 'Play / II');
+  Press(Editor, 'Full range');
+  Solo.Checked := False;
+  Onion.Checked := False;
+  Scrub(0);
+  Check(not MotionPanelDirty(Editor) and (Line.CurrentFrame = OriginalFrame),
+    'Preview reset edited draft or runtime position');
+end;
+
 procedure TDriver.Applied(Sender: TObject);
 begin
   Inc(ApplyCount);
@@ -70,6 +117,9 @@ begin
     Editor := CreateMotionPanel(Host, Line, Applied);
     Check((Editor.Parent = Host) and (Editor.Owner = Host) and Editor.Visible,
       'Embedded editor must be a visible child owned by the host');
+    TestPreviewControls(Editor, Line);
+    Check((ApplyCount = 0) and (Line.FrameCount = InitialDuration),
+      'Preview changed source or triggered Apply');
     Press(Editor, 'F5 Extend');
     Check((ApplyCount = 0) and (Line.FrameCount = InitialDuration),
       'Draft leaked into source before first apply');
@@ -96,8 +146,9 @@ begin
     Ground := Line.Tracks[1].Target;
     OriginalX := Ground.Position.X;
     SelectMotionTarget(Editor, Ground);
-    TCheckBox(Editor.FindComponent('AutoKey')).Checked := True;
+    NamedCheckBox(Editor, 'AutoKey').Checked := True;
     RecordTimer := Editor.FindComponent('RecordTimer') as Vcl.ExtCtrls.TTimer;
+    Check(Assigned(RecordTimer) and Assigned(RecordTimer.OnTimer), 'Record timer missing');
     RecordTimer.OnTimer(RecordTimer);
     Ground.Position.X := OriginalX + 20;
     RecordTimer.OnTimer(RecordTimer);
@@ -135,6 +186,7 @@ end;
 procedure TDriver.Drive(Sender: TObject);
 var
   F: Vcl.Forms.TForm;
+  I: Integer;
   Grid, Stage: TPaintBox;
   procedure Gesture(Box: TPaintBox; X,Y,DX,DY: Integer);
   begin
@@ -149,7 +201,18 @@ var
   end;
 begin
   Timer.Enabled := False;
-  F := Screen.ActiveForm;
+  // On an unattended desktop the visible modal window may lack OS focus.
+  // Pick the expected dialog directly so the timer can still close it.
+  F := nil;
+  for I := 0 to Screen.FormCount - 1 do
+    if Screen.Forms[I].Visible and
+      (((Pass = 2) and (Screen.Forms[I].Caption = 'Custom easing')) or
+       ((Pass <> 2) and Assigned(Screen.Forms[I].FindComponent('FrameGrid')))) then
+    begin
+      F := Screen.Forms[I];
+      Break;
+    end;
+  if F = nil then F := Screen.ActiveForm;
   try
     Check(Assigned(F), 'No active window');
     if Pass = 2 then
@@ -165,7 +228,7 @@ begin
     Check(Assigned(Grid) and Assigned(Stage), 'Editor surfaces missing');
     Check((Grid.Width > 600) and (Grid.Height > 80) and (Stage.Height > 100),
       'Editor layout collapsed');
-    F.Repaint;
+    Stage.Repaint;
     if Pass = 0 then
     begin
       Key(VK_F5);
@@ -189,7 +252,7 @@ begin
     Gesture(Grid,156,65,0,0);
     Press(F,'Apply preset (frames)');
     Gesture(Grid,156,39,0,0);
-    TCheckBox(F.FindComponent('PathMode')).Checked := True;
+    NamedCheckBox(F, 'PathMode').Checked := True;
     Gesture(Stage,110,100,35,30);
     Press(F,'Straighten');
     Press(F,'Undo');

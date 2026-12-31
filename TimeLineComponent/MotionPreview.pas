@@ -11,6 +11,7 @@ type
     FWindow: TForm;
     FTargets: TArray<NativeUInt>;
     FVisuals: TArray<TControl>;
+    FRadius: Integer;
     function GetVisible: Boolean;
     function NeedsRebuild(Tracks: TMotionTracks): Boolean;
     procedure Rebuild(Tracks: TMotionTracks);
@@ -19,7 +20,8 @@ type
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
   public
     destructor Destroy; override;
-    procedure ShowFrame(Tracks: TMotionTracks; Frame: Integer);
+    procedure ShowFrame(Tracks: TMotionTracks; Frame: Integer;
+      SoloRow: Integer = -1; Ghosts: Integer = 0; Duration: Integer = 1000000);
     property Visible: Boolean read GetVisible;
   end;
 
@@ -43,6 +45,7 @@ begin
   if (Operation = opRemove) and (AComponent = FWindow) then
   begin
     FWindow := nil;
+    FRadius := 0;
     FTargets := nil;
     FVisuals := nil;
   end;
@@ -133,20 +136,27 @@ end;
 
 procedure TMotionPreview.Rebuild(Tracks: TMotionTracks);
 var
-  I: Integer;
+  I, Slot, Stride: Integer;
   Source: TControl;
 begin
   FTargets := nil;
   for I := 0 to High(FVisuals) do FVisuals[I].Free;
   FVisuals := nil;
-  SetLength(FVisuals, Tracks.Count);
+  Stride := FRadius * 2 + 1;
+  SetLength(FVisuals, Tracks.Count * Stride);
   SetLength(FTargets, Tracks.Count);
   try
     for I := 0 to Tracks.Count - 1 do
     begin
       Source := Tracks[I].Target;
       if Source = nil then Continue;
-      FVisuals[I] := CreateVisual(Source);
+      // Layer each track's ghosts below its own current pose so an opaque
+      // background on a lower track cannot cover the moving object's trail.
+      for Slot := 0 to Stride - 1 do
+      begin
+        FVisuals[I * Stride + Slot] := CreateVisual(Source);
+        TPreviewAccess(FVisuals[I * Stride + Slot]).Visible := False;
+      end;
       // Keep identities for cache invalidation, never dereference saved sources.
       FTargets[I] := NativeUInt(Source);
     end;
@@ -156,12 +166,37 @@ begin
   end;
 end;
 
-procedure TMotionPreview.ShowFrame(Tracks: TMotionTracks; Frame: Integer);
+procedure TMotionPreview.ShowFrame(Tracks: TMotionTracks; Frame: Integer;
+  SoloRow, Ghosts, Duration: Integer);
+const
+  Fade: array[0..2] of Single = (1.0, 0.35, 0.16);
 var
-  I: Integer;
-  P: TMotionPose;
-  Visual: TPreviewAccess;
+  I, Distance, Base, Offset, SampleFrame, Side: Integer;
+  Current, P, Nearer: TMotionPose;
   Stage: TForm;
+  Track: TMotionTrack;
+
+  function SamePose(const A, B: TMotionPose): Boolean;
+  begin
+    Result := A.Visible and B.Visible and (A.X = B.X) and (A.Y = B.Y) and
+      (A.ScaleX = B.ScaleX) and (A.ScaleY = B.ScaleY) and
+      (A.Angle = B.Angle) and (A.Opacity = B.Opacity);
+  end;
+
+  procedure DrawPose(Slot: Integer; const Pose: TMotionPose; Alpha: Single);
+  var
+    Visual: TPreviewAccess;
+  begin
+    Visual := TPreviewAccess(FVisuals[Slot]);
+    Visual.Visible := Pose.Visible;
+    if not Pose.Visible then Exit;
+    Visual.Position.X := Pose.X;
+    Visual.Position.Y := Pose.Y;
+    Visual.Scale.X := Pose.ScaleX;
+    Visual.Scale.Y := Pose.ScaleY;
+    Visual.RotationAngle := Pose.Angle;
+    Visual.Opacity := Pose.Opacity * Alpha;
+  end;
 begin
   if Tracks = nil then raise EArgumentNilException.Create('Tracks');
   if FWindow = nil then
@@ -181,25 +216,49 @@ begin
         Break;
       end;
   end;
-  if NeedsRebuild(Tracks) then Rebuild(Tracks);
+  if Ghosts < 0 then Ghosts := 0;
+  if Ghosts > High(Fade) then Ghosts := High(Fade);
+  // Grow at most twice. Reuse and hide spare slots on subsequent toggles.
+  if (Ghosts > FRadius) or NeedsRebuild(Tracks) then
+  begin
+    FRadius := Ghosts;
+    Rebuild(Tracks);
+  end;
   for I := 0 to Tracks.Count - 1 do
   begin
-    Visual := TPreviewAccess(FVisuals[I]);
-    if Visual = nil then Continue;
-    if Tracks[I].Channel.Count = 0 then P := Tracks[I].Capture
-    else
+    Base := I * (2 * FRadius + 1) + 2 * FRadius;
+    if FVisuals[Base] = nil then Continue;
+    Track := Tracks[I];
+    if (Track.Hidden and (Track.Channel.Count > 0)) or ((SoloRow >= 0) and (SoloRow <> I)) or
+       (Frame < 0) or (Frame >= Duration) then
     begin
-      P := Tracks[I].Channel.Sample(Frame);
-      if Tracks[I].Hidden then P.Visible := False;
+      for Offset := 0 to 2 * FRadius do TPreviewAccess(FVisuals[Base - Offset]).Visible := False;
+      Continue;
     end;
-    Visual.Visible := P.Visible;
-    if not P.Visible then Continue;
-    Visual.Position.X := P.X;
-    Visual.Position.Y := P.Y;
-    Visual.Scale.X := P.ScaleX;
-    Visual.Scale.Y := P.ScaleY;
-    Visual.RotationAngle := P.Angle;
-    Visual.Opacity := P.Opacity;
+    if Track.Channel.Count = 0 then Current := Track.Capture
+    else Current := Track.Channel.Sample(Frame);
+    DrawPose(Base, Current, Fade[0]);
+    for Side := 0 to 1 do
+    begin
+      Nearer := Current;
+      for Distance := 1 to FRadius do
+      begin
+        Offset := Distance * 2 - Side;
+        SampleFrame := Frame + (Side * 2 - 1) * Distance;
+        if (Distance > Ghosts) or (Track.Channel.Count = 0) or
+           (SampleFrame < 0) or (SampleFrame >= Duration) then
+        begin
+          TPreviewAccess(FVisuals[Base - Offset]).Visible := False;
+          Continue;
+        end;
+        P := Track.Channel.Sample(SampleFrame);
+        // A held frame must not brighten a partially transparent object.
+        if SamePose(Current, P) or SamePose(Nearer, P) then
+          TPreviewAccess(FVisuals[Base - Offset]).Visible := False
+        else DrawPose(Base - Offset, P, Fade[Distance]);
+        Nearer := P;
+      end;
+    end;
   end;
   if not FWindow.Visible then FWindow.Show;
 end;

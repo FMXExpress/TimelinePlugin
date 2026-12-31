@@ -13,6 +13,39 @@ begin
   if not Ok then raise Exception.Create(Reason);
 end;
 
+procedure TestPlaybackRange;
+var
+  R: TMotionRange;
+begin
+  R.Reset(120);
+  Check((R.First = 0) and (R.Last = 119), 'full range');
+  Check(R.FrameAt(119, 41, 24) = 119, 'clock before next tick');
+  Check(R.FrameAt(119, 42, 24) = 0, 'clock wraps at first tick');
+  R.First := 10;
+  R.Last := 15;
+  Check(R.FrameAt(9, 0, 24) = 10, 'start before selection');
+  Check(R.FrameAt(20, 125, 24) = 13, 'start after selection');
+  Check(R.FrameAt(12, 125, 24) = 15, 'inclusive end');
+  Check(R.FrameAt(12, 250, 24) = 12, 'resume within loop');
+  Check(R.FrameAt(10, High(Int64), 240) = R.FrameAt(10, High(Int64) mod 6000, 240),
+    'long clock avoids overflow');
+  R.Clamp(12);
+  Check((R.First = 10) and (R.Last = 11), 'clip end');
+  R.Clamp(5);
+  Check((R.First = 4) and (R.Last = 4) and (R.FrameAt(0, 1200, 60) = 4),
+    'single frame after shrink');
+  R.First := -1;
+  R.Last := 100;
+  R.Clamp(8);
+  Check((R.First = 0) and (R.Last = 7), 'clamp both boundaries');
+  try
+    R.Reset(0);
+    Check(False, 'empty duration accepted');
+  except
+    on ERangeError do ;
+  end;
+end;
+
 procedure TestKeyBlocks;
 var
   Rows, ShortRows: TMotionChannels;
@@ -350,6 +383,7 @@ end;
 
 begin
   try
+    TestPlaybackRange;
     TestKeyBlocks;
     TestCustomCurve;
     TestMotionPath;
