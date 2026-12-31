@@ -1,0 +1,76 @@
+# TimelinePlugin for FireMonkey
+
+This branch adds a native Object Pascal motion editor and runtime alongside the
+original TTimeLine component. Existing forms keep their frame containers. There
+is no automatic conversion or Rust dependency.
+
+## Try it
+
+1. From a Delphi 11 RAD Studio command prompt run `Tests\verify.cmd` on Windows.
+   It runs the console and FMX tests, builds the example, then builds the
+   design package for the Win32 IDE. The package is not installed by the script.
+2. Open `TimeLinePlugin.dproj` in Delphi and install the built package. Add
+   `TimeLineComponent` to your application search path. Applications need only
+   MotionCore and MotionTimeline for motion playback.
+3. Open `Demo\MotionBall.dpr`. Run it to see one circle bounce twice in 120
+   frames. Stop debugging and double-click Motion on the form to edit the keys.
+   The original container demo remains in Demo/TimeLineDe.dpr.
+
+## Author a tween
+
+Drop an unaligned TCircle and a TMotionTimeline from xComponent onto an FMX
+form. Set AutoPlay to True. Double-click the timeline. Choose Circle1 and
+click **+ Track**. This records the control's initial pose at frame 1.
+
+Click frame 31 on the same row. Press F6 and drag in the preview, or use
+**Edit pose** to enter X, Y, rotation in degrees, scale and opacity. Click
+frame 1 and choose **Ease in**. Enter toggles preview. Use the onion skin
+checkbox to see neighboring poses. Apply commits the draft to the form.
+Cancel discards it. Save and reopen the form to check the result.
+
+| Action | Behavior |
+| --- | --- |
+| F5 | Extend the selected track by shifting later keys one frame and lengthening the document. Inside a tween this stretches its timing. |
+| F6 | Capture the evaluated pose as a key. On a blank, start with the bound control's pose. |
+| F7 | Start a blank span until the next visible key. |
+| Clear key | Remove the key at the cursor. An empty track leaves the control untouched at runtime. |
+| Ctrl+Z / Ctrl+Y | Undo or redo within the open editor. A drag is one step. Up to 64 snapshots are retained. |
+| Drop track | Remove the binding and its keys from the draft. The FMX control stays on the form. |
+
+## Runtime
+
+The editor numbers frames starting at 1. The API starts at 0. MotionKeys is a
+versioned list in the FMX stream. A key owns the interval up to the next key,
+with the last pose held to the end. The first frame before any key is blank.
+Each track references a real control. Use one track per control.
+
+```pascal
+// Uses MotionCore, MotionTimeline. Ball is an existing unaligned TCircle.
+var Track := Motion.Tracks.Bind(Ball);
+var Pose := Track.Capture;
+Track.Channel.Put(0, Pose, meIn);
+Pose.Y := 250;
+Track.Channel.Put(30, Pose, meHold);
+Motion.Seek(0);
+Motion.Play;
+```
+
+Stop pauses. Seek updates the bound controls without firing OnFrame. Play
+resumes from the current frame. OnFrame signals a newly displayed playback
+frame. The elapsed-time clock can skip intermediate frames during stalls.
+Do not use this event for actions that must run on every crossed frame.
+FrameCount supports 1 to 1,000,000. Shortening it preserves out-of-range keys.
+
+## Current scope
+
+The new editor is a modal VCL component editor. The original timeline keeps
+its dock. The preview uses parent-local outlines, including scale and position.
+It does not reproduce nested transforms, rotation, opacity, clipping, styles
+or live control rendering. Runtime applies all six numeric channels and
+visibility. Prefer controls in one parent with Align=None. The preview loops
+independently of the runtime Loop property. Animation editing uses a separate
+draft and never invokes application event handlers during scrubbing.
+
+To regression-test the original editor, open the original demo, switch between
+two timelines, scrub past both edges, cancel a deletion, confirm a deletion
+on a disposable copy, then delete the selected timeline and close the form.

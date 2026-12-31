@@ -37,6 +37,10 @@ requires
   xmlrtl;
 
 contains
+  FMXContainer in 'Container\FMXContainer.pas',
+  MotionEditor in 'TimeLineComponent\MotionEditor.pas',
+  MotionTimeline in 'TimeLineComponent\MotionTimeline.pas',
+  MotionCore in 'TimeLineComponent\MotionCore.pas',
   DockableBaseTimeLineForm in 'DockableForm\DockableBaseTimeLineForm.pas' {DockableBaseTimeLineForm},
   DockableTimeLineForm in 'DockableForm\DockableTimeLineForm.pas' {DockableTimeLineForm},
   DockableTimeLinePlugin in 'DockableForm\DockableTimeLinePlugin.pas',

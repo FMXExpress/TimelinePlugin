@@ -46,6 +46,7 @@ begin
   try
     if not Assigned(ATimeLineForm) then
       Exit;
+    ATimeLineForm.TimeLine := nil;
     ATimeLineForm.Hide;
   except
     On E:Exception do
@@ -59,7 +60,7 @@ begin
     if not Assigned(ATimeLineForm) then
       Exit;
 
-    if ATimeLineForm.Showing then
+    if ATimeLineForm.Showing and (ATimeLineForm.TimeLine = APersistent) then
       Exit;
 
     ATimeLineForm.TimeLine := TTimeline(APersistent);
@@ -179,6 +180,8 @@ begin
         Container.Free;
         Container := nil;
       end;
+      DsgnForm := nil;
+      if ATimeLine = nil then Exit;
       Container := TFireMonkeyContainer.Create(nil);
       Container.Align := TAlign.alClient;
       DsgnForm := TTimelineDsgnDialog.Create(Container);

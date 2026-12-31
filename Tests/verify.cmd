@@ -1,0 +1,15 @@
+@echo off
+setlocal
+pushd "%~dp0.."
+if not exist build mkdir build
+dcc32 -B -Q -Ebuild -N0build Tests\MotionTests.dpr || goto fail
+build\MotionTests.exe || goto fail
+dcc32 -B -Q -Ebuild -N0build Tests\MotionFMXTests.dpr || goto fail
+build\MotionFMXTests.exe || goto fail
+dcc32 -B -Q -Ebuild -N0build Demo\MotionBall.dpr || goto fail
+msbuild TimeLinePlugin.dproj /t:Build /p:Config=Debug /p:Platform=Win32 || goto fail
+popd
+exit /b 0
+:fail
+popd
+exit /b 1

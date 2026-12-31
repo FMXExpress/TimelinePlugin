@@ -91,6 +91,7 @@ end;
 procedure TTimeLinePlugin.ItemDeleted(const ADesigner: IDesigner;
   AItem: TPersistent);
 begin
+  TDockableTimeLineForm.Detach(AItem);
 end;
 
 procedure TTimeLinePlugin.ItemInserted(const ADesigner: IDesigner;
@@ -117,7 +118,7 @@ begin
       wTimeLine := nil;
       for i := 0 to ASelection.Count -1 do
       begin
-        if (ASelection.Items[i] <> nil ) then
+        if ASelection.Items[i] is TFmxObject then
         begin
           if (comparetext( ASelection.Items[i].ClassName , 'TTimeLine') = 0) then
           begin

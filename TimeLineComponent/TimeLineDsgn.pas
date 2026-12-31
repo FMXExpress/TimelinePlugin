@@ -109,6 +109,7 @@ type
     FTimeLine: TTimeLine;
     FRuler: TRuler;
     FSelectedFrame: Integer;
+    FSelectedButton: TItemButton;
     FSelectedLayer: Integer;
     PlayHeadMouseDown: Boolean;
     PlayHeadMouseX: Single;
@@ -151,6 +152,9 @@ const
 implementation
 
 {$R *.fmx}
+
+type
+  TCapturedRectangle = class(TRectangle);
 { TTimelineLayer }
 
 constructor TTimelineLayer.Create(AOwner: TComponent);
@@ -202,7 +206,7 @@ var i : integer;
     wIdx : integer;
 begin
   try
-    if MessageDlg('Delete "Frame' + IntToStr(FSelectedFrame) + '"?', TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes , TMsgDlgBtn.mbCancel], 0) <> idOK then
+    if MessageDlg('Delete "Frame' + IntToStr(FSelectedFrame) + '"?', TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes , TMsgDlgBtn.mbCancel], 0) <> mrYes then
       Exit;
 
     if TreeView1.Selected <> nil then
@@ -233,12 +237,12 @@ end;
 
 procedure TTimelineDsgnDialog.ActionDeleteFrameUpdate(Sender: TObject);
 begin
-  TAction(Sender).Enabled := (FSelectedFrame >= 0) and (FSelectedLayer >= 0) and (LayersRootItem.Count > 0) and (TTimelineLayer(LayersRootItem.ItemByIndex(0)).ItemButtons.count > 0);
+  TAction(Sender).Enabled := Assigned(FTimeLine) and (FTimeLine._FrameCount > 1) and (FSelectedFrame >= 0) and (FSelectedLayer >= 0) and (LayersRootItem.Count > 0) and (TTimelineLayer(LayersRootItem.ItemByIndex(0)).ItemButtons.count > 0);
 end;
 
 procedure TTimelineDsgnDialog.ActionDeleteLayerUpdate(Sender: TObject);
 begin
-  TAction(Sender).Enabled := (FSelectedLayer >= 0) and (TreeView1.Enabled) ;
+  TAction(Sender).Enabled := Assigned(FTimeLine) and (FTimeLine._LayerCount > 1) and (FSelectedLayer >= 0) and (TreeView1.Enabled) ;
 end;
 
 
@@ -250,7 +254,7 @@ begin
   try
     if (LayersRootItem.Count > 0) and (TreeView1.Selected <> nil) then
     begin
-      if MessageDlg('Delete "' + TreeView1.Selected.Text + '"?', TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes , TMsgDlgBtn.mbCancel], 0) <> idOK then
+      if MessageDlg('Delete "' + TreeView1.Selected.Text + '"?', TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes , TMsgDlgBtn.mbCancel], 0) <> mrYes then
         Exit;
 
       wIdx := TreeView1.Selected.Index;
@@ -397,7 +401,7 @@ begin
      wTimelineLayer.Position.X := 0;
      wTimelineLayer.ItemsPanel.Position.Y := LAYER_HEIGHT + LAYER_HEIGHT * (LayersRootItem.Count -1);
      wTimelineLayer.ItemsPanel.Width := ScrollBox.Width;
-     CurrentFrameSpinBox.Max := FTimeLine._FrameCount-1;
+     CurrentFrameSpinBox.Max := Max(0, Integer(FTimeLine._FrameCount)-1);
      for J := 0 to FTimeLine._FrameCount - 1 do
      begin
        AddFrameButton(wTimelineLayer, j);
@@ -415,6 +419,7 @@ var
   I: Integer;
   wLayer : TTimelineLayer;
 begin
+  FSelectedButton := nil;
  // for i := LayersRootItem.Count-1 downto 0 do
  //   TreeView1.RemoveObject(LayersRootItem.Items[0]);
 
@@ -437,6 +442,7 @@ begin
     inherited Create(AOwner);
     FSelectedFrame := -1;
     FSelectedLayer := -1;
+    TCapturedRectangle(PlayHeadRect).AutoCapture := True;
     FRuler := TRuler.Create(Self);
     FRuler.Parent := pnlRuler;
     FRuler.OnMouseUp := pnlRulerMouseUp;
@@ -453,7 +459,8 @@ begin
   if Sender <> nil then
   begin
     FTimeLine.DesignPreview := true;
-    MovePlayHead(Round(CurrentFrameSpinBox.Value));
+    if FTimeLine._FrameCount > 0 then
+      MovePlayHead(EnsureRange(Integer(Round(CurrentFrameSpinBox.Value)), 0, Integer(FTimeLine._FrameCount) - 1));
   end;
   SecondsSpinBox.Value :=  FTimeLine._ActiveFrame / FPSSpinBox.Value;
 end;
@@ -621,24 +628,26 @@ end;
 procedure TTimelineDsgnDialog.PlayHeadRectMouseDown(Sender: TObject;
   Button: TMouseButton; Shift: TShiftState; X, Y: Single);
 begin
+  if Button <> TMouseButton.mbLeft then Exit;
   PlayHeadMouseX := X;
-  PlayHeadMouseX := Y;
   PlayHeadMouseDown := True;
 end;
 
 procedure TTimelineDsgnDialog.PlayHeadRectMouseLeave(Sender: TObject);
 begin
-   PlayHeadMouseDown := False;
+  // Capture keeps the drag alive outside the thin playhead.
 end;
 
 procedure TTimelineDsgnDialog.PlayHeadRectMouseMove(Sender: TObject;
   Shift: TShiftState; X, Y: Single);
+var
+  Frame: Integer;
 begin
-  FTimeLine.DesignPreview := true;
-  if (PlayHeadMouseX-5)<X then
-    MovePlayHead(FSelectedFrame-1)
-  else if (PlayHeadMouseX+5)>X then
-    MovePlayHead(FSelectedFrame+1);
+  if not PlayHeadMouseDown or not (ssLeft in Shift) or
+     (FTimeLine = nil) or (FTimeLine._FrameCount = 0) then Exit;
+  Frame := EnsureRange(Integer(Round((PlayHeadRect.Position.X + X - PlayHeadMouseX) /
+    LAYER_BUTTON_WIDTH)), 0, Integer(FTimeLine._FrameCount) - 1);
+  CurrentFrameSpinBox.Value := Frame;
 end;
 
 procedure TTimelineDsgnDialog.PlayHeadRectMouseUp(Sender: TObject;
@@ -663,31 +672,13 @@ end;
 
 procedure TTimelineDsgnDialog.OnItemButtonClick(Sender: TObject);
 var
-  I, J: Integer;
-  wLayerIdx : integer;
   wItem : TTimeLineItem;
 begin
   try
 
 
-    FSelectedFrame := -1;
-    FSelectedLayer := -1;
-
-    if FTimeLine = nil then
+    if (FTimeLine = nil) or (TItemButton(Sender).Color = TAlphaColors.White) then
       Exit;
-
-    if TItemButton(Sender).Color = TAlphaColors.White then
-      Exit;
-
-    for I := 0 to LayersRootItem.Count - 1 do
-    begin
-      wLayerIdx := TTimelineLayer(LayersRootItem.ItemByIndex(I)).LayerIndex;
-      for J := 0 to TTimelineLayer(LayersRootItem.ItemByIndex(I)).ItemButtons.Count - 1 do
-        if FTimeLine.Item(J, wLayerIdx) <> nil then
-          TTimelineLayer(LayersRootItem.ItemByIndex(I)).ItemButtons[J].Color := TAlphaColors.Blue
-        else
-          TTimelineLayer(LayersRootItem.ItemByIndex(I)).ItemButtons[J].Color := TAlphaColors.White;
-    end;
     wItem := FTimeLine.Item(TItemButton(Sender).FrameIndex, TTimelineLayer(TItemButton(Sender).Owner).LayerIndex);
     if wItem <> nil then
     begin
@@ -699,7 +690,9 @@ begin
       SecondsSpinBox.Value :=  FTimeLine._ActiveFrame / FPSSpinBox.Value;
       FTimeLine.DesignPreview := False;
       MovePlayHead(FSelectedFrame);
-      TItemButton(Sender).Color := TAlphaColors.Red;
+      if Assigned(FSelectedButton) then FSelectedButton.Color := TAlphaColors.Blue;
+      FSelectedButton := TItemButton(Sender);
+      FSelectedButton.Color := TAlphaColors.Red;
 
       SelectChild(TTimelineLayer(TItemButton(Sender).Owner).Text);
     end;

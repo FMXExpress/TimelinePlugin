@@ -64,7 +64,7 @@
         <GenPackage>true</GenPackage>
         <AppFileExt>bpl</AppFileExt>
         <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;$(DCC_Namespace)</DCC_Namespace>
-        <DCC_UnitSearchPath>D:\Perso\Dev\FreeLance\Current\TimeLineDemo_0.3\Plugin\Final\DockableForm;D:\Perso\Dev\FreeLance\Current\TimeLineDemo_0.3\Plugin\Final\TimeLineComponent;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>.\TimeLineComponent;.\Container;.\DockableForm;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <GenDll>true</GenDll>
         <DCC_CBuilderOutput>All</DCC_CBuilderOutput>
         <DCC_DcuOutput>.\$(Platform)\$(Config)</DCC_DcuOutput>
@@ -108,7 +108,7 @@
     <PropertyGroup Condition="'$(Cfg_1_Win32)'!=''">
         <VerInfo_Locale>1033</VerInfo_Locale>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
-        <DCC_UnitSearchPath>.\TimeLineComponent;.\Container</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>.\TimeLineComponent;.\Container;.\DockableForm;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <DCC_RemoteDebug>false</DCC_RemoteDebug>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_2)'!=''">
@@ -121,6 +121,10 @@
         <DelphiCompile Include="$(MainSource)">
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
+        <DCCReference Include="TimeLineComponent\MotionCore.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionTimeline.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionEditor.pas"/>
+        <DCCReference Include="Container\FMXContainer.pas"/>
         <DCCReference Include="designide.dcp"/>
         <DCCReference Include="fmx.dcp"/>
         <DCCReference Include="rtl.dcp"/>

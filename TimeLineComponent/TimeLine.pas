@@ -414,6 +414,8 @@ end;
 
 procedure TTimeLine.SetFrameRate(const Value: Word);
 begin
+  if (Value = 0) or (Value > 1000) then
+    raise ERangeError.Create('FPS must be 1..1000');
   FFrameRate := Value;
   FTimer.Enabled := False;
   FTimer.Interval := Round(1000/FFrameRate);

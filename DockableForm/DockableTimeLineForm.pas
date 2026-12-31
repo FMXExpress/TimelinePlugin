@@ -11,6 +11,7 @@ type
   public
     class procedure RemoveDesignerForm;
     class procedure ShowDesignerForm(APersistant : TPersistent);
+    class procedure Detach(Item: TPersistent);
     class procedure HideDesignerForm;
     class procedure CreateDesignerForm;
   end;
@@ -32,6 +33,12 @@ end;
 class procedure TDockableTimeLineForm.ShowDesignerForm(APersistant : TPersistent);
 begin
   ShowDockableForm(FormInstance, APersistant );
+end;
+
+class procedure TDockableTimeLineForm.Detach(Item: TPersistent);
+begin
+  if Assigned(FormInstance) and (FormInstance.TimeLine = Item) then
+    HideDesignerForm;
 end;
 
 class procedure TDockableTimeLineForm.HideDesignerForm;

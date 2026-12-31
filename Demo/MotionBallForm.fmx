@@ -1,0 +1,113 @@
+object BallForm: TBallForm
+  Caption = 'Motion / One circle, five keys'
+  ClientWidth = 640
+  ClientHeight = 390
+  Fill.Color = xFF19212D
+  object FloorLine: TRectangle
+    Position.X = 40.000000000000000000
+    Position.Y = 300.000000000000000000
+    Size.Width = 560.000000000000000000
+    Size.Height = 2.000000000000000000
+    Size.PlatformDefault = False
+    Fill.Color = xFF73849E
+    Stroke.Kind = None
+  end
+  object Ball: TCircle
+    Position.X = 48.000000000000000000
+    Position.Y = 32.000000000000000000
+    Size.Width = 48.000000000000000000
+    Size.Height = 48.000000000000000000
+    Size.PlatformDefault = False
+    Fill.Color = xFFFFB34B
+    Stroke.Kind = None
+  end
+  object PauseButton: TButton
+    Position.X = 40.000000000000000000
+    Position.Y = 330.000000000000000000
+    Text = 'Pause'
+    OnClick = PauseButtonClick
+  end
+  object ResumeButton: TButton
+    Position.X = 150.000000000000000000
+    Position.Y = 330.000000000000000000
+    Text = 'Resume'
+    OnClick = ResumeButtonClick
+  end
+  object RestartButton: TButton
+    Position.X = 260.000000000000000000
+    Position.Y = 330.000000000000000000
+    Text = 'Restart'
+    OnClick = RestartButtonClick
+  end
+  object Motion: TMotionTimeline
+    AutoPlay = True
+    FPS = 48
+    Tracks = <
+      item
+        Target = FloorLine
+        MotionKeys = (
+          1
+          0
+          0
+          True
+          40.000000000000000000
+          300.000000000000000000
+          0.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          1.000000000000000000)
+      end
+      item
+        Target = Ball
+        MotionKeys = (
+          1
+          0
+          2
+          True
+          48.000000000000000000
+          32.000000000000000000
+          0.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          30
+          3
+          True
+          296.000000000000000000
+          252.000000000000000000
+          0.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          60
+          2
+          True
+          544.000000000000000000
+          32.000000000000000000
+          0.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          90
+          3
+          True
+          296.000000000000000000
+          252.000000000000000000
+          0.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          119
+          0
+          True
+          48.000000000000000000
+          32.000000000000000000
+          0.000000000000000000
+          1.000000000000000000
+          1.000000000000000000
+          1.000000000000000000)
+      end>
+    Left = 560
+    Top = 328
+  end
+end
