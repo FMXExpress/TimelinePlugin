@@ -17,7 +17,7 @@ uses
   Winapi.Windows, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus,
-  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport;
+  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport, MotionGIF, MotionHTML;
 
 const
   LabelWidth = 148;
@@ -36,6 +36,7 @@ type
 
   TEditState = class
     Tracks: TMotionTracks;
+    Wave: TBytes;
     Duration, Row, Frame: Integer;
     constructor Create;
     destructor Destroy; override;
@@ -102,6 +103,7 @@ type
     procedure FolderAction(ID: Integer; const Path: string = '');
     procedure ParentAction(Sender: TObject);
     procedure LinkSymbol(Sender: TObject);
+    procedure RestoreAudio;
     procedure MediaAction(ID: Integer);
     procedure StopPlayback;
     procedure PopulateLinks(Sender: TObject);
@@ -156,6 +158,7 @@ function TEditState.Clone: TEditState;
 begin
   Result := TEditState.Create;
   Result.Tracks.Assign(Tracks);
+  Result.Wave := Wave; // Immutable buffer shared by undo states
   Result.Duration := Duration;
   Result.Row := Row;
   Result.Frame := Frame;
@@ -191,6 +194,7 @@ begin
     W := TWriter.Create(S,4096);
     try
       W.WriteInteger(Line.FrameCount);
+      W.WriteInteger(Line.WaveRevision);
       for I := 0 to Line.Tracks.Count - 1 do
       begin
         T := Line.Tracks[I];
@@ -290,6 +294,8 @@ begin
   MapDirty := True;
   Doc.Tracks.Assign(Source.Tracks);
   Doc.Duration := Source.FrameCount;
+  Doc.Wave := Source.WaveBytes;
+  RestoreAudio;
   Limited := False;
   FPS := Source.FPS;
   Doc.Row := 0;
@@ -407,6 +413,8 @@ begin
   Doc := TEditState.Create;
   Doc.Tracks.Assign(Line.Tracks);
   Doc.Duration := Line.FrameCount;
+  Doc.Wave := Line.WaveBytes;
+  RestoreAudio;
   FPS := Line.FPS;
   SingleCell;
   UndoList := THistory.Create(True);
@@ -581,9 +589,11 @@ begin
   ParentMenu.Caption := 'Parent folders';
   GroupMenu.Add(ParentMenu);
   GroupMenu := Group('Audio and publishing');
-  Command('Load reference WAV...',51);
-  Command('Remove reference WAV',52);
+  Command('Embed WAV in timeline...',51);
+  Command('Remove embedded WAV',52);
   Command('Publish animated SVG...',53);
+  Command('Publish animated GIF...',56);
+  Command('Publish HTML with audio...',57);
   GroupMenu := nil;
   Grid.PopupMenu := FrameMenu;
   Grid.Name := 'FrameGrid';
@@ -1075,6 +1085,7 @@ begin
   Dirty := True;
   ToList.Add(Doc);
   Doc := FromList.Extract(FromList.Last);
+  if Pointer(Doc.Wave) <> Pointer(ToList.Last.Wave) then RestoreAudio;
   MapDirty := True;
   SingleCell;
 end;
@@ -1237,7 +1248,7 @@ begin
       RefreshView;
       Exit;
     end;
-    51..53: begin
+    51..53,56,57: begin
       MediaAction(ID);
       Exit;
     end;
@@ -1325,6 +1336,7 @@ begin
       end;
       Source.Tracks := Doc.Tracks;
       Source.FrameCount := Doc.Duration;
+      Source.SetWave(Doc.Wave);
       Baseline := TrackData(Source);
       Dirty := False;
       RefreshView;
@@ -1490,6 +1502,12 @@ begin
   if Assigned(Audio) then Audio.Sync(Doc.Frame,FPS,False);
 end;
 
+procedure TMotionWindow.RestoreAudio;
+begin
+  FreeAndNil(Audio);
+  if Length(Doc.Wave)>0 then Audio := TMotionAudio.FromBytes(Doc.Wave);
+end;
+
 procedure TMotionWindow.MediaAction(ID: Integer);
 var
   OpenFile: TOpenDialog;
@@ -1497,22 +1515,44 @@ var
   NewAudio: TMotionAudio;
 begin
   try
-    if ID = 53 then
+    if ID in [53,56,57] then
     begin
       SaveFile := TSaveDialog.Create(nil);
       try
-        SaveFile.Filter := 'Animated SVG|*.svg';
-        SaveFile.DefaultExt := 'svg';
+        case ID of
+          53: begin
+            SaveFile.Filter := 'Animated SVG|*.svg';
+            SaveFile.DefaultExt := 'svg';
+          end;
+          56: begin
+            SaveFile.Filter := 'Animated GIF|*.gif';
+            SaveFile.DefaultExt := 'gif';
+          end;
+          57: begin
+            SaveFile.Filter := 'Offline HTML player|*.html';
+            SaveFile.DefaultExt := 'html';
+          end;
+        end;
         SaveFile.Options := [ofOverwritePrompt,ofPathMustExist,ofNoChangeDir];
         if not SaveFile.Execute then Exit;
-        ExportMotionSVG(SaveFile.FileName,Doc.Tracks,Doc.Duration,FPS,Source);
+        case ID of
+          53: ExportMotionSVG(SaveFile.FileName,Doc.Tracks,Doc.Duration,FPS,Source);
+          56: ExportMotionGIF(SaveFile.FileName,Doc.Tracks,Doc.Duration,FPS,Source);
+          57: ExportMotionHTML(SaveFile.FileName,Doc.Tracks,Doc.Duration,FPS,Source,Doc.Wave);
+        end;
         Status.Caption := 'Published ' + ExtractFileName(SaveFile.FileName);
       finally
         SaveFile.Free;
       end;
       Exit;
     end;
-    if ID = 52 then FreeAndNil(Audio)
+    if ID = 52 then
+    begin
+      if not Assigned(Audio) then Exit;
+      SaveStep;
+      Doc.Wave := nil;
+      FreeAndNil(Audio);
+    end
     else
     begin
       OpenFile := TOpenDialog.Create(nil);
@@ -1521,8 +1561,15 @@ begin
         OpenFile.Options := [ofFileMustExist,ofNoChangeDir];
         if not OpenFile.Execute then Exit;
         NewAudio := TMotionAudio.Create(OpenFile.FileName);
-        Audio.Free;
-        Audio := NewAudio;
+        try
+          SaveStep;
+          Doc.Wave := NewAudio.WaveBytes;
+          Audio.Free;
+          Audio := NewAudio;
+          NewAudio := nil;
+        finally
+          NewAudio.Free;
+        end;
       finally
         OpenFile.Free;
       end;
@@ -2202,6 +2249,7 @@ begin
     begin
       Line.Tracks := W.Doc.Tracks;
       Line.FrameCount := W.Doc.Duration;
+      Line.SetWave(W.Doc.Wave);
     end;
   finally
     W.Free;

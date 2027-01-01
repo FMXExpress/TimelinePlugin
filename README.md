@@ -138,12 +138,46 @@ names use the existing local fallback. Run `MotionFMXTests.exe -bench` to
 check and time one million linked pose samples. This measures lookup and
 sampling without control layout or painting.
 
-## WAV reference and SVG publishing
+## Runtime symbol instances
+
+Use MotionSymbols to create a new visual hierarchy under an FMX control.
+Choose a definition with uniquely named tracks bound to supported standard
+controls and local keys. The host owns the instance. Free it earlier to remove
+the instance. Give each instance its own playback position.
+
+```pascal
+Instance := InstantiateMotionSymbol(Definition, Host);
+Instance.GotoAndPlay(0);
+```
+
+Each instance follows named key changes from the definition. The local keys
+captured at creation serve as a fallback if the definition disappears. This
+API copies supported visuals and leaves event handlers behind.
+
+## Embedded WAV and publishing
 
 Right-click **Audio and publishing** and load an 8-bit or 16-bit PCM WAV,
 mono or stereo, 8–192 kHz, up to 128 MiB of sample data. The ruler displays
 the peak for each visible frame. Playback starts at the playhead and follows
-the editor loop. This is a session reference. The form and SVG stay silent.
+the editor loop. Apply embeds the PCM samples in the form. Undo, Revert and
+Cancel cover WAV edits. Original file paths and extra RIFF metadata are
+discarded. Large audio increases the form size and memory needed by undo.
+**Remove embedded WAV** clears the draft sound. Apply to persist removal.
+
+Windows playback uses the root timeline's audio. Include MotionAudio.pas
+in the Windows unit search path. Child timelines use the parent clock and
+do not mix their own sound. Other targets retain the data without playback.
+Use WaveBytes and SetWave for programmatic access.
+
+**Publish HTML with audio** writes one offline file with playback controls,
+the SVG animation and the full embedded WAV if present. The audio is included
+even when the timeline ends before the WAV does. Use a silent format to
+omit it. Preview in a modern browser with JavaScript enabled.
+
+**Publish animated GIF** makes a silent indexed-color animation. GIF timing
+is quantized to hundredths of a second. Use 1 to 100 fps. The renderer uses
+a white background and a fixed 256-color palette. The maximum size is 4096
+pixels per side and 100 million pixels across all frames.
 
 **Publish animated SVG** exports the full draft, including descendants,
 using discrete frame samples and the root Loop setting. Open the result
@@ -325,6 +359,9 @@ dcc64 -B -Ebuild -N0build Tests\MotionTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionClipTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionAudioTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionExportTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionGIFTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionHTMLTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionSymbolTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionPresetTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionFMXTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionHarness.dpr
@@ -339,7 +376,7 @@ auto key, FMX preview and disposal while playing. Optional -capture
 writes timeline.bmp and curve.bmp in the working directory. A passing run
 prints PASS and exits with code 0. Use a desktop session.
 
-On Linux, copy the seven Win64 executables into build and run
+On Linux, copy the ten Win64 executables into build and run
 `bash Tests/run-wine.sh build`. Set WINE to the path of your Wine launcher
 if necessary. Without DISPLAY the script uses xvfb-run (requires Xvfb and
 xauth). Wine needs local Unix socket support. Use a dedicated Wine prefix.

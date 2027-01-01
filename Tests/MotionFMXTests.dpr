@@ -5,6 +5,9 @@ program MotionFMXTests;
 uses
   System.SysUtils, System.Diagnostics, System.Classes, FMX.Forms, FMX.Objects,
   MotionCore in '..\TimeLineComponent\MotionCore.pas',
+  {$IFDEF MSWINDOWS}
+  MotionAudio in '..\TimeLineComponent\MotionAudio.pas',
+  {$ENDIF}
   MotionTimeline in '..\TimeLineComponent\MotionTimeline.pas',
   MotionBallForm in '..\Demo\MotionBallForm.pas';
 
@@ -33,9 +36,16 @@ begin
       Hidden := True;
       Mask := True;
     end;
+    // Two unsigned 8-bit mono samples, 8000 Hz.
+    Source.SetWave(TBytes.Create(82,73,70,70,38,0,0,0,87,65,86,69,
+      102,109,116,32,16,0,0,0,1,0,1,0,64,31,0,0,64,31,0,0,1,0,8,0,
+      100,97,116,97,2,0,0,0,128,255));
     Data.WriteComponent(Source);
     Data.Position := 0;
     Data.ReadComponent(Restored);
+    Check((Length(Restored.WaveBytes)=46) and (Restored.WaveBytes[45]=255),'wave stream');
+    Restored.SetWave(nil);
+    Check(Length(Restored.WaveBytes)=0,'wave removal');
     Check(Restored.Tracks[0].Mask, 'mask stream');
     Check(Restored.Tracks[0].Folder = 'Characters', 'folder stream');
     Check((Restored.Tracks[0].TrackName = 'Muted layer') and

@@ -4,6 +4,8 @@ interface
 
 uses MotionTimeline;
 
+function MotionSVGText(Tracks: TMotionTracks; Duration, FPS: Integer;
+  Root: TMotionTimeline): string;
 procedure ExportMotionSVG(const FileName: string; Tracks: TMotionTracks;
   Duration, FPS: Integer; Root: TMotionTimeline);
 
@@ -94,6 +96,12 @@ end;
 
 procedure ExportMotionSVG(const FileName: string; Tracks: TMotionTracks;
   Duration, FPS: Integer; Root: TMotionTimeline);
+begin
+  TFile.WriteAllText(FileName,MotionSVGText(Tracks,Duration,FPS,Root),TEncoding.UTF8);
+end;
+
+function MotionSVGText(Tracks: TMotionTracks; Duration, FPS: Integer;
+  Root: TMotionTimeline): string;
 const
   MaxLayers = 2048;
   MaxSamples = 200000;
@@ -270,7 +278,7 @@ begin
     for I := 0 to Count-1 do
       if Layers[I].Parent < 0 then WriteLayer(I,0);
     Output.AppendLine('</svg>');
-    TFile.WriteAllText(FileName,Output.ToString,TEncoding.UTF8);
+    Result := Output.ToString;
   finally
     Output.Free;
   end;

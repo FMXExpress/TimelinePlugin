@@ -12,6 +12,12 @@ dcc32 -B -Q -Ebuild -N0build Tests\MotionAudioTests.dpr || goto fail
 build\MotionAudioTests.exe || goto fail
 dcc32 -B -Q -Ebuild -N0build Tests\MotionExportTests.dpr || goto fail
 build\MotionExportTests.exe || goto fail
+dcc32 -B -Q -Ebuild -N0build Tests\MotionGIFTests.dpr || goto fail
+build\MotionGIFTests.exe || goto fail
+dcc32 -B -Q -Ebuild -N0build Tests\MotionHTMLTests.dpr || goto fail
+build\MotionHTMLTests.exe || goto fail
+dcc32 -B -Q -Ebuild -N0build Tests\MotionSymbolTests.dpr || goto fail
+build\MotionSymbolTests.exe || goto fail
 dcc32 -B -Q -Ebuild -N0build Tests\MotionFMXTests.dpr || goto fail
 build\MotionFMXTests.exe || goto fail
 dcc32 -B -Q -Ebuild -N0build Tests\MotionHarness.dpr || goto fail

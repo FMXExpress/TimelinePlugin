@@ -3,7 +3,7 @@ unit MotionAudio;
 interface
 
 uses
-  System.SysUtils, Winapi.Windows, Winapi.MMSystem;
+  System.Classes, System.SysUtils, Winapi.Windows, Winapi.MMSystem;
 
 type
   EMotionAudioError = class(Exception);
@@ -20,11 +20,14 @@ type
     FDevice: HWAVEOUT;
     FHeader: TWaveHdr;
     FPrepared: Boolean;
+    procedure Load(S: TStream);
     procedure Stop;
     function Check(Code: Cardinal): Boolean;
     function Offset(Frame: Int64; FPS: Integer): Integer;
   public
     constructor Create(const FileName: string);
+    constructor FromBytes(const Data: TBytes);
+    function WaveBytes: TBytes;
     destructor Destroy; override;
     procedure Sync(Frame, FPS: Integer; Playing: Boolean);
     function Peak(Frame, FPS: Integer): Single;
@@ -34,19 +37,62 @@ type
 
 implementation
 
-uses
-  System.Classes;
-
 procedure Require(Valid: Boolean; const MessageText: string);
 begin
   if not Valid then raise EMotionAudioError.Create(MessageText);
 end;
 
 constructor TMotionAudio.Create(const FileName: string);
+var
+  S: TFileStream;
+begin
+  inherited Create;
+  FFileName := ExpandFileName(FileName);
+  S := TFileStream.Create(FFileName, fmOpenRead or fmShareDenyWrite);
+  try
+    Load(S);
+  finally
+    S.Free;
+  end;
+end;
+
+constructor TMotionAudio.FromBytes(const Data: TBytes);
+var
+  S: TBytesStream;
+begin
+  inherited Create;
+  FFileName := 'Embedded.wav';
+  S := TBytesStream.Create(Data);
+  try
+    Load(S);
+  finally
+    S.Free;
+  end;
+end;
+
+function TMotionAudio.WaveBytes: TBytes;
+var
+  N: Integer;
+begin
+  // Emit only PCM and its format. Do not embed filenames or RIFF metadata.
+  N := Length(FPCM);
+  Result := nil;
+  SetLength(Result,44+N+(N and 1));
+  PCardinal(@Result[0])^ := $46464952;
+  PCardinal(@Result[4])^ := Length(Result)-8;
+  PCardinal(@Result[8])^ := $45564157;
+  PCardinal(@Result[12])^ := $20746D66;
+  PCardinal(@Result[16])^ := 16;
+  Move(FFormat,Result[20],16);
+  PCardinal(@Result[36])^ := $61746164;
+  PCardinal(@Result[40])^ := N;
+  Move(FPCM[0],Result[44],N);
+end;
+
+procedure TMotionAudio.Load(S: TStream);
 const
   MaxBytes = 128 * 1024 * 1024;
 var
-  S: TFileStream;
   Limit, Next, DataStart: Int64;
   Tag, Size, DataSize: Cardinal;
   HaveFormat: Boolean;
@@ -55,10 +101,6 @@ var
     S.ReadBuffer(Result, SizeOf(Result));
   end;
 begin
-  inherited Create;
-  FFileName := ExpandFileName(FileName);
-  S := TFileStream.Create(FFileName, fmOpenRead or fmShareDenyWrite);
-  try
     Require(S.Size >= 12, 'Incomplete WAV header');
     Require(ReadDWord = $46464952, 'Expected RIFF file');
     Limit := Int64(ReadDWord) + 8;
@@ -104,9 +146,6 @@ begin
     S.Position := DataStart;
     SetLength(FPCM, DataSize);
     S.ReadBuffer(FPCM[0], DataSize);
-  finally
-    S.Free;
-  end;
 end;
 
 destructor TMotionAudio.Destroy;

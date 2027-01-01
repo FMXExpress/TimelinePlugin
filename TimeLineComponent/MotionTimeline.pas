@@ -72,6 +72,13 @@ type
     FChildMode: TMotionChildMode;
     FTracks: TMotionTracks;
     FFrameLabels: TStrings;
+    FWave: TBytes;
+    FWaveRevision: Integer;
+    FPlayer: TObject;
+    procedure ReadWave(S: TStream);
+    procedure WriteWave(S: TStream);
+    procedure SyncWave(Frame: Integer);
+  private
     FTimer: TTimer;
     FClock: TStopwatch;
     FFrame, FStart, FFPS, FLength: Integer;
@@ -94,12 +101,16 @@ type
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
     procedure Loaded; override;
+    procedure DefineProperties(Filer: TFiler); override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     function ChildCount: Integer;
     function ChildAt(Index: Integer): TMotionTimeline;
     function MapParentFrame(Frame: Integer): Integer;
+    procedure SetWave(const Data: TBytes);
+    function WaveBytes: TBytes;
+    property WaveRevision: Integer read FWaveRevision;
     procedure Seek(Frame: Integer);
     function TryGetLabelFrame(const AName: string; out Frame: Integer): Boolean;
     procedure GotoAndPlay(Frame: Integer); overload;
@@ -126,6 +137,10 @@ type
   end;
 
 implementation
+
+{$IFDEF MSWINDOWS}
+uses MotionAudio;
+{$ENDIF}
 
 type
   TTransformAccess = class(TControl);
@@ -397,6 +412,7 @@ var
   UserTrack: TMotionTrack;
 begin
   FreeAndNil(FTimer);
+  FreeAndNil(FPlayer);
   // Edges are non-owning. Break both directions before base-class destruction,
   // including timelines with the same owner, which may receive no notifications.
   if Assigned(FParentTimeline) then FParentTimeline.FChildren.Remove(Self);
@@ -592,11 +608,63 @@ begin
   else if FFrame >= Value then Seek(Value - 1);
 end;
 
+procedure TMotionTimeline.DefineProperties(Filer: TFiler);
+begin
+  inherited;
+  Filer.DefineBinaryProperty('MotionWave',ReadWave,WriteWave,Length(FWave)>0);
+end;
+
+procedure TMotionTimeline.ReadWave(S: TStream);
+var
+  Data: TBytes;
+begin
+  if (S.Size < 44) or (S.Size > 128*1024*1024+45) then
+    raise EReadError.Create('Invalid embedded WAV size');
+  SetLength(Data,S.Size);
+  S.ReadBuffer(Data[0],Length(Data));
+  SetWave(Data);
+end;
+
+procedure TMotionTimeline.WriteWave(S: TStream);
+begin
+  if Length(FWave)>0 then S.WriteBuffer(FWave[0],Length(FWave));
+end;
+
+function TMotionTimeline.WaveBytes: TBytes;
+begin
+  Result := Copy(FWave);
+end;
+
+procedure TMotionTimeline.SetWave(const Data: TBytes);
+begin
+  if (Length(Data) = Length(FWave)) and
+     ((Length(Data) = 0) or CompareMem(@Data[0],@FWave[0],Length(Data))) then Exit;
+  if Length(Data) > 128*1024*1024+45 then
+    raise ERangeError.Create('Embedded WAV exceeds size limit');
+  {$IFDEF MSWINDOWS}
+  if Length(Data)>0 then TMotionAudio.FromBytes(Data).Free;
+  {$ENDIF}
+  FreeAndNil(FPlayer);
+  FWave := Copy(Data);
+  Inc(FWaveRevision);
+  if FTimer.Enabled then SyncWave(FFrame);
+end;
+
+procedure TMotionTimeline.SyncWave(Frame: Integer);
+begin
+  {$IFDEF MSWINDOWS}
+  if (Length(FWave)=0) or (FParentTimeline<>nil) or (csDesigning in ComponentState) then Exit;
+  if FPlayer = nil then FPlayer := TMotionAudio.FromBytes(FWave);
+  TMotionAudio(FPlayer).Sync(Frame,FFPS,True);
+  {$ENDIF}
+end;
+
 procedure TMotionTimeline.RestartClock;
 begin
   FStart := FFrame;
   FClock := TStopwatch.StartNew;
   FTimer.Interval := 500 div FFPS;
+  SyncWave(FFrame);
 end;
 
 procedure TMotionTimeline.Seek(Frame: Integer);
@@ -640,6 +708,7 @@ end;
 procedure TMotionTimeline.Stop;
 begin
   FTimer.Enabled := False;
+  FreeAndNil(FPlayer);
 end;
 
 procedure TMotionTimeline.Tick(Sender: TObject);
@@ -654,7 +723,9 @@ begin
     N := FLength - 1;
   end;
   N := N mod FLength;
+  if FTimer.Enabled and (FLength = 1) then SyncWave(0);
   if N = FFrame then Exit;
+  if FTimer.Enabled then SyncWave(Integer(N));
   ApplyFrame(Integer(N), True);
 end;
 

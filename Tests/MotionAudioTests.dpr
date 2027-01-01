@@ -79,6 +79,12 @@ begin
     WriteWave(1,8);
     Wave := TMotionAudio.Create(FileName);
     try
+      with TMotionAudio.FromBytes(Wave.WaveBytes) do
+      try
+        Check(Peak(1,20)=1,'embedded PCM round trip');
+      finally
+        Free;
+      end;
       Check(Wave.Peak(0,20) = 0,'unsigned silence');
       Check(Wave.Peak(1,20) = 1,'full-scale negative');
       Check(Wave.Peak(2,40) = 0.5,'FPS change');
