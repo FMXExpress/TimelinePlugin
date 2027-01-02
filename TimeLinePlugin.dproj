@@ -64,7 +64,7 @@
         <GenPackage>true</GenPackage>
         <AppFileExt>bpl</AppFileExt>
         <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;$(DCC_Namespace)</DCC_Namespace>
-        <DCC_UnitSearchPath>D:\Perso\Dev\FreeLance\Current\TimeLineDemo_0.3\Plugin\Final\DockableForm;D:\Perso\Dev\FreeLance\Current\TimeLineDemo_0.3\Plugin\Final\TimeLineComponent;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>.\DockableForm;.\TimeLineComponent;.\Container;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <GenDll>true</GenDll>
         <DCC_CBuilderOutput>All</DCC_CBuilderOutput>
         <DCC_DcuOutput>.\$(Platform)\$(Config)</DCC_DcuOutput>

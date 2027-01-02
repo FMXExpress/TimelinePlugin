@@ -455,7 +455,7 @@ begin
     CurrentParent := Vcl.Controls.FindControl(ParentHandle);
     if (CurrentParent = nil) or (CurrentParent = Self) then begin
       FFMXForm.BorderIcons := [];
-      FFMXForm.BorderStyle := TFmxFormBorderStyle.bsNone;
+      FFMXForm.BorderStyle := TFmxFormBorderStyle.None;
       FFMXForm.Visible := True;
       Winapi.Windows.SetParent(GetHostedFMXFormWindowHandle, Handle);
       SubclassFMXForm;
