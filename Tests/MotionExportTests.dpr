@@ -5,6 +5,9 @@ program MotionExportTests;
 uses
   System.SysUtils, System.Classes, System.IOUtils, FMX.Forms, FMX.Objects,
   MotionCore in '..\TimeLineComponent\MotionCore.pas',
+  MotionProperties in '..\TimeLineComponent\MotionProperties.pas',
+  MotionShapes in '..\TimeLineComponent\MotionShapes.pas',
+  MotionScenes in '..\TimeLineComponent\MotionScenes.pas',
   {$IFDEF MSWINDOWS}
   MotionAudio in '..\TimeLineComponent\MotionAudio.pas',
   {$ENDIF}

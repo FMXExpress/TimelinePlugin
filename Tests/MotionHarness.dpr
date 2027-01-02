@@ -7,6 +7,10 @@ uses
   FMX.Forms, FMX.Objects,
   Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.Menus, Vcl.ExtCtrls, Vcl.Graphics,
   MotionCore in '..\TimeLineComponent\MotionCore.pas',
+  MotionProperties in '..\TimeLineComponent\MotionProperties.pas',
+  MotionShapes in '..\TimeLineComponent\MotionShapes.pas',
+  MotionScenes in '..\TimeLineComponent\MotionScenes.pas',
+  MotionSceneEditor in '..\TimeLineComponent\MotionSceneEditor.pas',
   MotionPresets in '..\TimeLineComponent\MotionPresets.pas',
   MotionClips in '..\TimeLineComponent\MotionClips.pas',
   MotionLibrary in '..\TimeLineComponent\MotionLibrary.pas',
@@ -298,6 +302,26 @@ begin
     Check((Grid.Width > 600) and (Grid.Height > 80) and (Stage.Height > 100),
       'Editor layout collapsed');
     Stage.Repaint;
+    if FindCmdLineSwitch('screens',True) then
+    begin
+      Snapshot(F,'timeline');
+      Pass := 2;
+      Timer.Enabled := True;
+      Press(F,'Edit curve...');
+      Timer.Enabled := False;
+      if Failure<>'' then raise Exception.Create(Failure);
+      Pass := 3;
+      for I := 0 to Grid.PopupMenu.Items.Count-1 do
+        if Grid.PopupMenu.Items[I].Tag=62 then
+        begin
+          Timer.Enabled := True;
+          Grid.PopupMenu.Items[I].Click;
+          Timer.Enabled := False;
+          Break;
+        end;
+      Press(F,'Cancel');
+      Exit;
+    end;
     if Pass = 0 then
     begin
       Key(VK_F5);
@@ -415,7 +439,7 @@ procedure TDriver.Run(Line: TMotionTimeline);
 var
   A: TMotionChannel;
 begin
-  TestHandles(Line);
+  if not FindCmdLineSwitch('screens',True) then TestHandles(Line);
   Timer := Vcl.ExtCtrls.TTimer.Create(nil);
   try
     Timer.Enabled := False;
@@ -424,6 +448,7 @@ begin
     Timer.Enabled := True;
     Check(not EditMotionTimeline(Line), 'Cancel committed');
     Check(Failure = '', Failure);
+    if FindCmdLineSwitch('screens',True) then Exit;
     Check((Line.FrameCount = 120) and (Line.Tracks.Count = 2), 'Cancel mutated source');
     Pass := 1;
     Timer.Enabled := True;
@@ -499,7 +524,7 @@ begin
     SymbolLine.Tracks[1].TrackName := 'Base';
     SymbolLine.Tracks[0].Channel.Put(30,TMotionPose.AtXY(180,140),meOut);
     SymbolLine.Tracks[1].Channel.Put(30,TMotionPose.AtXY(32,210),meOut);
-    if FindCmdLineSwitch('test',True) then
+    if FindCmdLineSwitch('test',True) or FindCmdLineSwitch('screens',True) then
     begin
       Driver := TDriver.Create;
       try

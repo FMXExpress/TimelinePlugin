@@ -14,6 +14,12 @@ dcc32 -B -Q -Ebuild -N0build Tests\MotionExportTests.dpr || goto fail
 build\MotionExportTests.exe || goto fail
 dcc32 -B -Q -Ebuild -N0build Tests\MotionGIFTests.dpr || goto fail
 build\MotionGIFTests.exe || goto fail
+dcc32 -B -Q -Ebuild -N0build Tests\MotionShapeTests.dpr || goto fail
+build\MotionShapeTests.exe || goto fail
+dcc32 -B -Q -Ebuild -N0build Tests\MotionSceneTests.dpr || goto fail
+build\MotionSceneTests.exe || goto fail
+dcc32 -B -Q -Ebuild -N0build Tests\MotionPropertyTests.dpr || goto fail
+build\MotionPropertyTests.exe || goto fail
 dcc32 -B -Q -Ebuild -N0build Tests\MotionAVITests.dpr || goto fail
 build\MotionAVITests.exe || goto fail
 dcc32 -B -Q -Ebuild -N0build Tests\MotionHTMLTests.dpr || goto fail

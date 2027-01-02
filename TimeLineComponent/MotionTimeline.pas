@@ -4,7 +4,7 @@ interface
 
 uses
   System.Classes, System.Generics.Collections, System.Math, System.SysUtils, System.Diagnostics, FMX.Types, FMX.Controls,
-  MotionCore;
+  MotionCore, MotionProperties, MotionShapes;
 
 type
   TMotionTimeline = class;
@@ -14,6 +14,10 @@ type
   TMotionTrack = class(TCollectionItem)
   private
     FChannel: TMotionChannel;
+    FProperties: TMotionProperties;
+    FPropertyKeys, FMorph, FOriginalPath: string;
+    FTween: TMotionPolygonTween;
+    FPathApplied: Boolean;
     FTarget: TControl;
     FSourceTimeline: TMotionTimeline;
     FSourceTrackName: string;
@@ -22,6 +26,10 @@ type
     FAppliedMask, FAppliedGuide, FSavedClip, FSavedVisible: Boolean;
     FOverridePivot, FAppliedPivot: Boolean;
     FPivotX, FPivotY, FSavedPivotX, FSavedPivotY: Single;
+    function MotionSource: TMotionTrack;
+    procedure SetPropertyKeys(const Value: string);
+    procedure SetMorph(const Value: string);
+    procedure RestorePath;
     procedure RestorePivot;
     procedure SetOverridePivot(Value: Boolean);
     procedure SetPivotX(Value: Single);
@@ -39,6 +47,9 @@ type
     constructor Create(Collection: TCollection); override;
     destructor Destroy; override;
     procedure Assign(Source: TPersistent); override;
+    function SamplePose(Frame: Integer): TMotionPose;
+    function PolygonPath(Frame: Integer): string;
+    function IsPath: Boolean;
     function Capture: TMotionPose;
     function EffectiveChannel: TMotionChannel;
     function EffectivePivotX: Single;
@@ -50,6 +61,8 @@ type
     property SourceTrackName: string read FSourceTrackName write FSourceTrackName;
     property Target: TControl read FTarget write SetTarget;
     property Folder: string read FFolder write FFolder;
+    property PropertyKeys: string read FPropertyKeys write SetPropertyKeys;
+    property Morph: string read FMorph write SetMorph;
     property TrackName: string read FTrackName write SetTrackName;
     property OverridePivot: Boolean read FOverridePivot write SetOverridePivot default False;
     property PivotX: Single read FPivotX write SetPivotX;
@@ -149,9 +162,7 @@ type
 
 implementation
 
-{$IFDEF MSWINDOWS}
-uses MotionAudio;
-{$ENDIF}
+uses FMX.Objects{$IFDEF MSWINDOWS}, MotionAudio{$ENDIF};
 
 type
   TTransformAccess = class(TControl);
@@ -168,6 +179,7 @@ destructor TMotionTrack.Destroy;
 begin
   RestoreLayer;
   if Assigned(FSourceTimeline) then FSourceTimeline.FSourceUsers.Remove(Self);
+  FProperties.Free;
   FChannel.Free;
   inherited;
 end;
@@ -185,6 +197,8 @@ begin
     if Source = Self then Exit;
     SourceTimeline := TMotionTrack(Source).SourceTimeline;
     SourceTrackName := TMotionTrack(Source).SourceTrackName;
+    PropertyKeys := TMotionTrack(Source).PropertyKeys;
+    Morph := TMotionTrack(Source).Morph;
     Folder := TMotionTrack(Source).Folder;
     TrackName := TMotionTrack(Source).TrackName;
     Locked := TMotionTrack(Source).Locked;
@@ -258,6 +272,7 @@ end;
 
 procedure TMotionTrack.RestoreLayer;
 begin
+  RestorePath;
   RestorePivot;
   if (FAppliedMask or FAppliedGuide) and Assigned(FTarget) and
      not (csDestroying in FTarget.ComponentState) then
@@ -325,16 +340,82 @@ begin
   Changed(False);
 end;
 
-function TMotionTrack.EffectiveChannel: TMotionChannel;
+procedure TMotionTrack.SetPropertyKeys(const Value: string);
+var
+  Parsed: TMotionProperties;
+begin
+  if Value = FPropertyKeys then Exit;
+  Parsed := nil;
+  if Value <> '' then Parsed := TMotionProperties.Create(Value);
+  FProperties.Free;
+  FProperties := Parsed;
+  FPropertyKeys := Value;
+  Changed(False);
+end;
+
+function TMotionTrack.IsPath: Boolean;
+begin
+  Result := FTarget is FMX.Objects.TPath;
+end;
+
+procedure TMotionTrack.RestorePath;
+begin
+  if not FPathApplied then Exit;
+  FPathApplied := False;
+  if IsPath and not (csDestroying in FTarget.ComponentState) then
+    FMX.Objects.TPath(FTarget).Data.Data := FOriginalPath;
+  FOriginalPath := '';
+end;
+
+procedure TMotionTrack.SetMorph(const Value: string);
+var
+  Parts: TArray<string>;
+  A,B: Integer;
+begin
+  if Value=FMorph then Exit;
+  if Value<>'' then
+  begin
+    Parts := Value.Split(['|']);
+    if Length(Parts)<>4 then raise EArgumentException.Create('Expected start|end|points|points');
+    A := StrToInt(Parts[0]);
+    B := StrToInt(Parts[1]);
+    FTween := TMotionPolygonTween.Parse(Parts[2],Parts[3],A,B);
+  end
+  else RestorePath;
+  FMorph := Value;
+  Changed(False);
+end;
+
+function TMotionTrack.PolygonPath(Frame: Integer): string;
+begin
+  if FMorph='' then Exit('');
+  Result := FTween.Path(Frame);
+end;
+
+function TMotionTrack.MotionSource: TMotionTrack;
 var
   Match: TMotionTrack;
 begin
-  Result := FChannel;
+  Result := Self;
   if FSourceTimeline = nil then Exit;
   Match := FSourceTimeline.Tracks.NamedTrack(FSourceTrackName);
   // Use the source's own keys directly. Links never recurse or take ownership.
   if Assigned(Match) and (Match <> Self) and (Match.Channel.Count > 0) then
-    Result := Match.Channel;
+    Result := Match;
+end;
+
+function TMotionTrack.EffectiveChannel: TMotionChannel;
+begin
+  Result := MotionSource.Channel;
+end;
+
+function TMotionTrack.SamplePose(Frame: Integer): TMotionPose;
+var
+  Src: TMotionTrack;
+begin
+  Src := MotionSource;
+  Result := Src.Channel.Sample(Frame);
+  if Assigned(Src.FProperties) then Src.FProperties.Apply(Frame,Result);
 end;
 
 function TMotionTrack.Capture: TMotionPose;
@@ -380,9 +461,15 @@ begin
     if FTarget.Visible then FTarget.Visible := False;
     Exit;
   end;
-  P := Samples.Sample(Frame);
+  P := SamplePose(Frame);
   if P.Visible then
   begin
+    if (FMorph <> '') and IsPath then
+    begin
+      if not FPathApplied then FOriginalPath := FMX.Objects.TPath(FTarget).Data.Data;
+      FPathApplied := True;
+      FMX.Objects.TPath(FTarget).Data.Data := PolygonPath(Frame);
+    end;
     if FOverridePivot then
     begin
       // Save once per binding. Draft copies never inherit the live backup.

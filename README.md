@@ -152,6 +152,43 @@ Apply commits the graph edits to the timeline draft in a single undo step.
 Cancel discards them. The properties share the same key times, easing and
 motion path. Use the timeline grid for retiming.
 
+### Independent property keys
+
+Choose **Independent property keys** on a local track with pose keys. The
+dialog shows the current sampled values next to six fields. Enter a number
+to key just that property at the playhead. Clear a field to remove its key
+at that time. An empty field at a frame with no key leaves the property
+unchanged. Between independent keys values interpolate linearly, holding
+the first and last values outside the span.
+
+Independent keys override the corresponding base pose properties. The graph,
+motion paths, clips and grid retiming still edit base pose keys. Blank poses
+hide the target. The stage, preview and exporters sample the combined pose.
+
+### Scene markers
+
+Right-click **Manage scenes** to create, rename, move or delete markers.
+Apply selects a loop from the chosen start through the frame before the next
+marker. Use **Full range** to leave that loop. Apply the timeline to save
+markers with its other frame labels. At runtime use TryMotionScene from
+MotionScenes to look up an inclusive zero-based range. A scene named Intro
+starting at the first frame is stored as `scene:Intro=0`.
+
+### Polygon tween
+
+Bind an FMX TPath with a pose key and choose **Polygon tween**. Enter two
+frames and two lists of 3 to 512 local vertices in matching order. For
+example, change `0,0 100,0 100,100 0,100` to `50,0 100,50 50,100 0,50`.
+The last edge closes automatically. Use a dot for decimals. Each vertex
+moves linearly and the endpoints hold outside the range. Clear the start
+points to remove the tween. The FMX preview shows the animated path. The
+inline stage displays its bounds.
+
+For animated polygon clipping in SVG and HTML, mark the tweened path as a
+mask and make its contents children in the FMX designer. The runtime, FMX
+preview, GIF and AVI still use rectangular clipping. Keep path coordinates
+within the control bounds for consistent sizing.
+
 ## Multi-track motion symbols
 
 Right-click the first destination row and choose **Browse motion symbols**.
@@ -398,6 +435,13 @@ on a disposable copy, then delete the selected timeline and close the form.
 
 ## Standalone editor harness
 
+On a Windows desktop, run **Capture.cmd** next to MotionHarness.exe. The
+launcher creates a fresh folder and opens it after capturing timeline.bmp,
+curve.bmp and graph.bmp. This uses the actual standalone editor on disposable
+data. It omits the IDE dock and does not run the regression suite. For a
+source build use Tests/Capture.cmd after building into build.
+
+
 Build Tests/MotionHarness.dpr as a Windows console application and run it
 without arguments to try the editor on a disposable two-track animation.
 Use -dock for a resizable host with Apply and Revert. The harness and IDE
@@ -414,6 +458,9 @@ dcc64 -B -Ebuild -N0build Tests\MotionClipTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionAudioTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionExportTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionGIFTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionShapeTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionSceneTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionPropertyTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionAVITests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionHTMLTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionSymbolTests.dpr
@@ -431,7 +478,7 @@ auto key, FMX preview and disposal while playing. Optional -capture
 writes timeline.bmp, curve.bmp and graph.bmp in the working directory. A passing run
 prints PASS and exits with code 0. Use a desktop session.
 
-On Linux, copy the eleven Win64 executables into build and run
+On Linux, copy the fourteen Win64 executables into build and run
 `bash Tests/run-wine.sh build`. Set WINE to the path of your Wine launcher
 if necessary. Without DISPLAY the script uses xvfb-run (requires Xvfb and
 xauth). Wine needs local Unix socket support. Use a dedicated Wine prefix.

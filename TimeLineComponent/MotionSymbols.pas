@@ -24,6 +24,12 @@ var
 begin
   // Exact classes only. Never stream a component or clone handlers or actions.
   if Source.ClassType = TLayout then Result := TLayout.Create(Owner)
+  else if Source.ClassType = TPath then
+  begin
+    Result := TPath.Create(Owner);
+    TPath(Result).Data.Assign(TPath(Source).Data);
+    TPath(Result).WrapMode := TPath(Source).WrapMode;
+  end
   else if Source.ClassType = TCircle then Result := TCircle.Create(Owner)
   else if Source.ClassType = TEllipse then Result := TEllipse.Create(Owner)
   else if Source.ClassType = TRectangle then
@@ -144,6 +150,8 @@ var
       Linked.Target := Copies[Item.Target];
       if Linked.Target = nil then raise EArgumentException.Create('Unreachable symbol control');
       Linked.TrackName := Item.TrackName;
+      Linked.PropertyKeys := Item.PropertyKeys;
+      Linked.Morph := Item.Morph;
       Linked.Folder := Item.Folder;
       Linked.Hidden := Item.Hidden;
       Linked.Locked := Item.Locked;

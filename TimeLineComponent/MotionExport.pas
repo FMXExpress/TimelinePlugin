@@ -201,7 +201,7 @@ var
           Line := Layer.Timeline;
           // Map from the root down to the leaf, never moving a live playhead.
           Local := LocalFrame(Line,Local);
-          P := A.Sample(Local);
+          P := Layer.Track.SamplePose(Local);
         end;
         Add(0,Num(P.X+CX) + ' ' + Num(P.Y+CY));
         Add(1,Num(P.Angle));
@@ -221,6 +221,32 @@ var
     end;
   end;
 
+  procedure WritePolygon(Index: Integer; Clip: Boolean);
+  var
+    T: TMotionTrack;
+    F: Integer;
+    Shape: TShape;
+    Path: string;
+  begin
+    T := Layers[Index].Track;
+    Shape := TShape(T.Target);
+    Output.Append('<path d="' + T.PolygonPath(LocalFrame(Layers[Index].Timeline,0)) + '"');
+    if not Clip then
+      Output.Append(Paint('fill',Shape.Fill.Color,Shape.Fill.Kind=TBrushKind.None)+
+        Paint('stroke',Shape.Stroke.Color,Shape.Stroke.Kind=TBrushKind.None)+
+        ' stroke-width="'+Num(Shape.Stroke.Thickness)+'"');
+    Output.Append('><animate attributeName="d" values="');
+    for F := 0 to Duration-1 do
+    begin
+      Path := T.PolygonPath(LocalFrame(Layers[Index].Timeline,F));
+      if Output.Length+Length(Path)>16000000 then
+        raise ERangeError.Create('Polygon animation exceeds SVG size limit');
+      if F>0 then Output.Append(';');
+      Output.Append(Path);
+    end;
+    Output.Append('"'+Timing+'</path>');
+  end;
+
   procedure WriteLayer(Index, Depth: Integer);
   var
     K: Integer;
@@ -231,12 +257,16 @@ var
     T := Layers[Index].Track;
     if T.Hidden or T.Guide then Exit;
     WriteMotion(Layers[Index]);
-    Output.Append(Visual(T.Target));
+    if T.IsPath and (T.Morph<>'') then WritePolygon(Index,False)
+    else Output.Append(Visual(T.Target));
     if T.Mask then
     begin
       ID := 'clip' + IntToStr(Index);
-      Output.Append('<clipPath id="' + ID + '"><rect width="' + Num(T.Target.Width) +
-        '" height="' + Num(T.Target.Height) + '"/></clipPath><g clip-path="url(#' + ID + ')">');
+      Output.Append('<clipPath id="' + ID + '">');
+      if T.IsPath and (T.Morph<>'') then WritePolygon(Index,True)
+      else Output.Append('<rect width="' + Num(T.Target.Width) +
+        '" height="' + Num(T.Target.Height) + '"/>');
+      Output.Append('</clipPath><g clip-path="url(#' + ID + ')">');
     end;
     for K := 0 to Count-1 do
       if Layers[K].Parent = Index then WriteLayer(K,Depth+1);

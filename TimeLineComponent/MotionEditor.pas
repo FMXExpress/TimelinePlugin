@@ -17,7 +17,7 @@ uses
   Winapi.Windows, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus,
-  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport, MotionGIF, MotionHTML, MotionGallery, MotionAVI, MotionGraph;
+  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport, MotionGIF, MotionHTML, MotionGallery, MotionAVI, MotionGraph, MotionProperties, MotionSceneEditor;
 
 const
   LabelWidth = 148;
@@ -37,6 +37,7 @@ type
   TEditState = class
     Tracks: TMotionTracks;
     Wave: TBytes;
+    Labels: TStringList;
     Duration, Row, Frame: Integer;
     constructor Create;
     destructor Destroy; override;
@@ -112,6 +113,7 @@ type
     procedure ParentAction(Sender: TObject);
     procedure LinkSymbol(Sender: TObject);
     procedure RestoreAudio;
+    procedure AnimationAction(ID: Integer);
     procedure MediaAction(ID: Integer);
     procedure StopPlayback;
     procedure PopulateLinks(Sender: TObject);
@@ -154,10 +156,12 @@ constructor TEditState.Create;
 begin
   inherited;
   Tracks := TMotionTracks.Create(nil);
+  Labels := TStringList.Create;
 end;
 
 destructor TEditState.Destroy;
 begin
+  Labels.Free;
   Tracks.Free;
   inherited;
 end;
@@ -166,6 +170,7 @@ function TEditState.Clone: TEditState;
 begin
   Result := TEditState.Create;
   Result.Tracks.Assign(Tracks);
+  Result.Labels.Assign(Labels);
   Result.Wave := Wave; // Immutable buffer shared by undo states
   Result.Duration := Duration;
   Result.Row := Row;
@@ -203,12 +208,15 @@ begin
     try
       W.WriteInteger(Line.FrameCount);
       W.WriteInteger(Line.WaveRevision);
+      W.WriteString(Line.FrameLabels.Text);
       for I := 0 to Line.Tracks.Count - 1 do
       begin
         T := Line.Tracks[I];
         W.WriteString(IntToHex(NativeUInt(T.Target),SizeOf(Pointer)*2));
         W.WriteString(T.TrackName);
         W.WriteString(T.Folder);
+        W.WriteString(T.PropertyKeys);
+        W.WriteString(T.Morph);
         W.WriteString(IntToHex(NativeUInt(T.SourceTimeline),SizeOf(Pointer)*2));
         W.WriteString(T.SourceTrackName);
         W.WriteBoolean(T.OverridePivot);
@@ -304,6 +312,7 @@ begin
   Folded.Clear;
   MapDirty := True;
   Doc.Tracks.Assign(Source.Tracks);
+  Doc.Labels.Assign(Source.FrameLabels);
   Doc.Duration := Source.FrameCount;
   Doc.Wave := Source.WaveBytes;
   RestoreAudio;
@@ -423,6 +432,7 @@ begin
   Cell := 16;
   Doc := TEditState.Create;
   Doc.Tracks.Assign(Line.Tracks);
+  Doc.Labels.Assign(Line.FrameLabels);
   Doc.Duration := Line.FrameCount;
   Doc.Wave := Line.WaveBytes;
   RestoreAudio;
@@ -566,6 +576,9 @@ begin
   Command('-',0);
   Command('Edit pose...',10);
   Command('Property graph...',62);
+  Command('Independent property keys...',65);
+  Command('Polygon tween...',66);
+  Command('Manage scenes...',67);
   Command('Set track pivot...',63);
   Command('Use control pivot',64);
   Command('Edit easing...',22);
@@ -1220,6 +1233,110 @@ begin
   RefreshView;
 end;
 
+procedure TMotionWindow.AnimationAction(ID: Integer);
+const
+  Names: array[0..5] of string = ('X','Y','Scale X','Scale Y','Angle','Opacity');
+var
+  Work: TStringList;
+  First, Last, I: Integer;
+  T: TMotionTrack;
+  Values, Prompts: TArray<string>;
+  P: TMotionPose;
+  V: array[0..5] of Single;
+  Keys: TMotionProperties;
+  Data: string;
+begin
+  try
+    if ID=67 then
+    begin
+      Work := TStringList.Create;
+      try
+        Work.Assign(Doc.Labels);
+        if not EditMotionScenes(Work,Doc.Duration,Doc.Frame,First,Last) then Exit;
+        if Work.Text<>Doc.Labels.Text then
+        begin
+          SaveStep;
+          Doc.Labels.Assign(Work);
+        end;
+        Playback.First := First;
+        Playback.Last := Last;
+        Limited := True;
+        Doc.Frame := First;
+        SingleCell;
+      finally
+        Work.Free;
+      end;
+    end
+    else
+    begin
+      T := Selected;
+      if (T=nil) or not Editable(Doc.Row,1) then Exit;
+      if ID=65 then
+      begin
+        if T.Channel.Count=0 then
+          raise EArgumentException.Create('Insert a visible pose first');
+        Keys := TMotionProperties.Create(T.PropertyKeys);
+        try
+          P := T.SamplePose(Doc.Frame);
+          V[0]:=P.X; V[1]:=P.Y; V[2]:=P.ScaleX; V[3]:=P.ScaleY;
+          V[4]:=P.Angle; V[5]:=P.Opacity;
+          SetLength(Values,6);
+          SetLength(Prompts,6);
+          for I := 0 to 5 do
+          begin
+            Prompts[I] := Names[I]+' ('+FloatToStrF(V[I],ffGeneral,6,0)+')';
+            if Keys.HasKey(I,Doc.Frame) then Values[I] := FloatToStr(V[I]);
+          end;
+          if not InputQuery(Format('Frame %d - empty removes key here',[Doc.Frame+1]),
+            Prompts,Values) then Exit;
+          for I := 0 to 5 do
+            if Trim(Values[I])='' then Keys.Remove(I,Doc.Frame)
+            else Keys.Put(I,Doc.Frame,StrToFloat(Values[I]));
+          Data := Keys.Encode;
+          if Data=T.PropertyKeys then Exit;
+          SaveStep;
+          T.PropertyKeys := Data;
+        finally
+          Keys.Free;
+        end;
+      end
+      else
+      begin
+        if not T.IsPath then raise EArgumentException.Create('Bind an FMX TPath to tween a polygon');
+        Values := T.Morph.Split(['|']);
+        if Length(Values)<>4 then
+          Values := TArray<string>.Create('0',IntToStr(Max(1,Doc.Duration-1)),
+            '0,0 100,0 100,100 0,100','50,0 100,50 50,100 0,50');
+        Values[0] := IntToStr(StrToInt(Values[0])+1);
+        Values[1] := IntToStr(StrToInt(Values[1])+1);
+        if not InputQuery('Polygon tween - empty start points clears',
+          ['First frame','Last frame','Start points (x,y pairs)','End points (x,y pairs)'],Values) then Exit;
+        Data := '';
+        if Trim(Values[2])<>'' then
+        begin
+          First := StrToInt(Values[0]);
+          Last := StrToInt(Values[1]);
+          if (First<1) or (Last<=First) or (Last>Doc.Duration) then
+            raise ERangeError.Create('Choose two ordered frames within this timeline');
+          Data := IntToStr(First-1)+'|'+IntToStr(Last-1)+'|'+Values[2]+'|'+Values[3];
+          with TMotionTrack.Create(nil) do
+          try
+            Morph := Data;
+          finally
+            Free;
+          end;
+        end;
+        if T.Morph=Data then Exit;
+        SaveStep;
+        T.Morph := Data;
+      end;
+    end;
+    RefreshView;
+  except
+    on E: Exception do MessageDlg(E.Message,mtError,[mbOK],0);
+  end;
+end;
+
 procedure TMotionWindow.ActionClick(Sender: TObject);
 var
   ID: Integer;
@@ -1265,6 +1382,10 @@ begin
   end;
   StopPlayback;
   case ID of
+    65..67: begin
+      AnimationAction(ID);
+      Exit;
+    end;
     62: begin
       T := Selected;
       if (T = nil) or not Editable(Doc.Row,1) then Exit;
@@ -1414,6 +1535,7 @@ begin
       end;
       Source.Tracks := Doc.Tracks;
       Source.FrameCount := Doc.Duration;
+      Source.FrameLabels := Doc.Labels;
       Source.SetWave(Doc.Wave);
       Baseline := TrackData(Source);
       Dirty := False;
@@ -1760,9 +1882,9 @@ var
     // cells per repaint so labels cannot go stale after an in-place change.
     SetLength(Names, Last - First + 1);
     if Assigned(Source) then
-      for J := 0 to Source.FrameLabels.Count - 1 do
+      for J := 0 to Doc.Labels.Count - 1 do
       begin
-        Entry := Source.FrameLabels[J];
+        Entry := Doc.Labels[J];
         Sep := Pos('=', Entry);
         if Sep < 2 then Continue;
         if not TryStrToInt(Trim(Copy(Entry, Sep + 1, MaxInt)), N) then Continue;
@@ -1884,6 +2006,8 @@ begin
       Title := Doc.Tracks[I].Folder + ' / ' + Title;
       if FoldRoot(Doc.Tracks[I].Folder,Folded) <> '' then Title := '[+] ' + Title;
     end;
+    if Doc.Tracks[I].PropertyKeys<>'' then Title := '[keys] '+Title;
+    if Doc.Tracks[I].Morph<>'' then Title := '[shape] '+Title;
     if Doc.Tracks[I].Guide then Title := '[guide] ' + Title;
     if Doc.Tracks[I].Mask then Title := '[mask] ' + Title;
     if Doc.Tracks[I].Hidden then Title := '[off] ' + Title;
@@ -2134,7 +2258,7 @@ var
     if Doc.Tracks[Index].Hidden or (Solo.Checked and (Index <> Doc.Row)) then Exit;
     Target := Doc.Tracks[Index].Target;
     if Target = nil then Exit;
-    P := Doc.Tracks[Index].EffectiveChannel.Sample(Frame);
+    P := Doc.Tracks[Index].SamplePose(Frame);
     if not P.Visible then Exit;
     W := Target.Width * P.ScaleX;
     H := Target.Height * P.ScaleY;
@@ -2540,6 +2664,7 @@ begin
     begin
       Line.Tracks := W.Doc.Tracks;
       Line.FrameCount := W.Doc.Duration;
+      Line.FrameLabels := W.Doc.Labels;
       Line.SetWave(W.Doc.Wave);
     end;
   finally

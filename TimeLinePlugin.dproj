@@ -122,6 +122,10 @@
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
         <DCCReference Include="TimeLineComponent\MotionCore.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionProperties.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionShapes.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionScenes.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionSceneEditor.pas"/>
         <DCCReference Include="TimeLineComponent\MotionPresets.pas"/>
         <DCCReference Include="TimeLineComponent\MotionClips.pas"/>
         <DCCReference Include="TimeLineComponent\MotionLibrary.pas"/>

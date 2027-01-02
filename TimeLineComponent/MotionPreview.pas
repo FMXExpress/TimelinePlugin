@@ -91,7 +91,12 @@ begin
   // Do not stream a control, invoke its paint methods, or construct a custom
   // class. Only copy visual properties to known, inert FMX controls.
   Shape := nil;
-  if Source.ClassType = TCircle then Shape := TCircle.Create(FWindow)
+  if Source.ClassType = TPath then
+  begin
+    Shape := TPath.Create(FWindow);
+    TPath(Shape).WrapMode := TPath(Source).WrapMode;
+  end
+  else if Source.ClassType = TCircle then Shape := TCircle.Create(FWindow)
   else if Source.ClassType = TEllipse then Shape := TEllipse.Create(FWindow)
   else if Source.ClassType = TRectangle then
   begin
@@ -275,7 +280,7 @@ var
       (A.Angle = B.Angle) and (A.Opacity = B.Opacity);
   end;
 
-  procedure DrawPose(Slot: Integer; const Pose: TMotionPose; Alpha: Single);
+  procedure DrawPose(Slot: Integer; const Pose: TMotionPose; Alpha: Single; Local: Integer);
   var
     Visual: TPreviewAccess;
   begin
@@ -286,6 +291,9 @@ var
     // identity stays the same across an edit, Undo or Revert.
     Visual.RotationCenter.X := Track.EffectivePivotX;
     Visual.RotationCenter.Y := Track.EffectivePivotY;
+    if FVisuals[Slot] is TPath then
+      if Track.Morph <> '' then TPath(FVisuals[Slot]).Data.Data := Track.PolygonPath(Local)
+      else TPath(FVisuals[Slot]).Data.Assign(TPath(Track.Target).Data);
     Visual.Position.X := Pose.X;
     Visual.Position.Y := Pose.Y;
     Visual.Scale.X := Pose.ScaleX;
@@ -349,8 +357,8 @@ begin
       Continue;
     end;
     if Channel.Count = 0 then Current := Track.Capture
-    else Current := Channel.Sample(Rows[I].Frames[0]);
-    DrawPose(Base, Current, Fade[0]);
+    else Current := Track.SamplePose(Rows[I].Frames[0]);
+    DrawPose(Base, Current, Fade[0], Rows[I].Frames[0]);
     for Side := 0 to 1 do
     begin
       Nearer := Current;
@@ -364,11 +372,11 @@ begin
           TPreviewAccess(FVisuals[Base - Offset]).Visible := False;
           Continue;
         end;
-        P := Channel.Sample(SampleFrame);
+        P := Track.SamplePose(SampleFrame);
         // A held frame must not brighten a partially transparent object.
-        if SamePose(Current, P) or SamePose(Nearer, P) then
+        if (Track.Morph='') and (SamePose(Current, P) or SamePose(Nearer, P)) then
           TPreviewAccess(FVisuals[Base - Offset]).Visible := False
-        else DrawPose(Base - Offset, P, Fade[Distance]);
+        else DrawPose(Base - Offset, P, Fade[Distance], SampleFrame);
         Nearer := P;
       end;
     end;

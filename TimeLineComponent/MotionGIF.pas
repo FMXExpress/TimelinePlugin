@@ -272,13 +272,14 @@ var
     X,Y: Single;
     M: TMatrix;
     State: TCanvasSaveState;
+    Path: TPathData;
   begin
     if Depth > 64 then raise ERangeError.Create('Control tree exceeds raster limits');
     T := Layers[Index].Track;
     if T.Hidden or T.Guide then Exit;
     A := T.EffectiveChannel;
     if A.Count = 0 then P := T.Capture
-    else P := A.Sample(LocalFrame(Layers[Index].Line,F));
+    else P := T.SamplePose(LocalFrame(Layers[Index].Line,F));
     if not P.Visible or (P.Opacity <= 0) or (P.ScaleX = 0) or (P.ScaleY = 0) then Exit;
     Alpha := Alpha*P.Opacity;
     X := T.Target.Width*T.EffectivePivotX;
@@ -288,7 +289,21 @@ var
     State := Canvas.SaveState;
     try
       Canvas.SetMatrix(M);
-      Paint(Canvas,T.Target,Alpha);
+      if T.IsPath then
+      begin
+        Path := TPathData.Create;
+        try
+          if T.Morph<>'' then Path.Data := T.PolygonPath(LocalFrame(Layers[Index].Line,F))
+          else Path.Assign(TPath(T.Target).Data);
+          Canvas.Fill.Assign(TPath(T.Target).Fill);
+          Canvas.Stroke.Assign(TPath(T.Target).Stroke);
+          if Canvas.Fill.Kind<>TBrushKind.None then Canvas.FillPath(Path,Alpha);
+          if Canvas.Stroke.Kind<>TBrushKind.None then Canvas.DrawPath(Path,Alpha);
+        finally
+          Path.Free;
+        end;
+      end
+      else Paint(Canvas,T.Target,Alpha);
       if T.Mask then Canvas.IntersectClipRect(RectF(0,0,T.Target.Width,T.Target.Height));
       for K := 0 to Count-1 do
         if Layers[K].Parent = Index then Draw(K,Depth+1,M,Alpha);

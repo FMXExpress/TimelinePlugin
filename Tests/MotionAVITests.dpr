@@ -5,6 +5,9 @@ program MotionAVITests;
 uses
   System.SysUtils, System.Classes, System.IOUtils, FMX.Forms,
   MotionCore in '..\TimeLineComponent\MotionCore.pas',
+  MotionProperties in '..\TimeLineComponent\MotionProperties.pas',
+  MotionShapes in '..\TimeLineComponent\MotionShapes.pas',
+  MotionScenes in '..\TimeLineComponent\MotionScenes.pas',
   MotionAudio in '..\TimeLineComponent\MotionAudio.pas',
   MotionTimeline in '..\TimeLineComponent\MotionTimeline.pas',
   MotionGIF in '..\TimeLineComponent\MotionGIF.pas',
