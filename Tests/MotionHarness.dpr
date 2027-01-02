@@ -3,7 +3,7 @@ program MotionHarness;
 {$APPTYPE CONSOLE}
 
 uses
-  System.SysUtils, System.Classes, System.Types, Winapi.Windows,
+  System.SysUtils, System.Classes, System.Math, System.Types, Winapi.Windows,
   FMX.Forms, FMX.Objects,
   Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.Menus, Vcl.ExtCtrls, Vcl.Graphics,
   MotionCore in '..\TimeLineComponent\MotionCore.pas',
@@ -13,6 +13,8 @@ uses
   MotionAudio in '..\TimeLineComponent\MotionAudio.pas',
   MotionExport in '..\TimeLineComponent\MotionExport.pas',
   MotionGIF in '..\TimeLineComponent\MotionGIF.pas',
+  MotionAVI in '..\TimeLineComponent\MotionAVI.pas',
+  MotionGallery in '..\TimeLineComponent\MotionGallery.pas',
   MotionHTML in '..\TimeLineComponent\MotionHTML.pas',
   MotionSymbols in '..\TimeLineComponent\MotionSymbols.pas',
   MotionTimeline in '..\TimeLineComponent\MotionTimeline.pas',
@@ -329,10 +331,56 @@ begin
   end;
 end;
 
+procedure TestHandles(Line: TMotionTimeline);
+var
+  Host, Editor: Vcl.Forms.TForm;
+  TestLine: TMotionTimeline;
+  Stage: TPaintBox;
+  Z: Double;
+  Left, Top, Knob, Stem: Integer;
+  P: TMotionPose;
+  procedure DragGrip(X,Y,DX,DY: Integer);
+  begin
+    Stage.Repaint;
+    Stage.OnMouseDown(Stage,mbLeft,[ssLeft],X,Y);
+    Stage.OnMouseMove(Stage,[ssLeft,ssShift],X+DX,Y+DY);
+    Stage.OnMouseUp(Stage,mbLeft,[],X+DX,Y+DY);
+    Press(Editor,'Apply');
+    P := TestLine.Tracks[0].Channel.Sample(0);
+  end;
+begin
+  Host := Vcl.Forms.TForm.CreateNew(nil);
+  try
+    TestLine := TMotionTimeline.Create(Host);
+    TestLine.Tracks.Assign(Line.Tracks);
+    Host.ClientWidth := 1100;
+    Host.ClientHeight := 720;
+    Host.Show;
+    Editor := CreateMotionPanel(Host,TestLine,nil);
+    Stage := Editor.FindComponent('MotionStage') as TPaintBox;
+    Z := Min((Stage.Width-32)/640,(Stage.Height-32)/360);
+    Left := (Stage.Width-Round(640*Z)) div 2;
+    Top := (Stage.Height-Round(360*Z)) div 2;
+    DragGrip(Left+Round(96*Z),Top+Round(80*Z),20,10);
+    Check((P.ScaleX>1) and (Abs(P.ScaleX-P.ScaleY)<0.001) and
+      (Abs(P.X-48)<0.001) and (Abs(P.Y-32)<0.001),'Proportional corner drag');
+    TestLine.Tracks.Assign(Line.Tracks);
+    Press(Editor,'Revert');
+    Stem := Max(4,MulDiv(4,Editor.CurrentPPI,96));
+    Knob := Top+Round(32*Z)-5*Stem;
+    if Knob<Stem then Knob := Top+Round(80*Z)+5*Stem;
+    DragGrip(Left+Round(72*Z),Knob,48,0);
+    Check((Abs(P.Angle)>=15) and (Round(P.Angle) mod 15=0),'Rotation snap');
+  finally
+    Host.Free;
+  end;
+end;
+
 procedure TDriver.Run(Line: TMotionTimeline);
 var
   A: TMotionChannel;
 begin
+  TestHandles(Line);
   Timer := Vcl.ExtCtrls.TTimer.Create(nil);
   try
     Timer.Enabled := False;

@@ -19,7 +19,8 @@ var
   FileName: string;
   Bytes: TMemoryStream;
   Wave: TMotionAudio;
-  Data: TBytes;
+  Data, Edited, Mono: TBytes;
+  Other: TMotionAudio;
 
   procedure Put32(Value: Cardinal);
   begin
@@ -91,6 +92,35 @@ begin
       Check(Wave.Peak(1,24) = 0.5,'fractional samples per frame');
       Check((Wave.Peak(-1,24) = 0) and (Wave.Peak(3,24) = 0) and
         (Wave.Peak(1,0) = 0), 'outside waveform');
+      Mono := Wave.WaveBytes;
+      Edited := Wave.EditWave(1,1,20,0.5,0,0);
+      Check((Length(Edited)=444) and (Edited[44]=96) and (Edited[443]=64),
+        'inclusive range and half gain');
+      Edited := Wave.EditWave(1,1,24,1,0,0);
+      Check((Length(Edited)=378) and (PCardinal(@Edited[40])^=333) and
+        (Edited[44+67]=64) and (Edited[377]=0),'fractional frames and RIFF padding');
+      TMotionAudio.FromBytes(Edited).Free;
+      Edited := Wave.EditWave(1,20,20,1,1,1);
+      Check((Edited[44]=128) and (Edited[443]=128),'fade endpoints and end clamp');
+      Edited := Wave.MixWave(Wave,0,20,2);
+      Check((Edited[44+400]=0) and (Edited[44+799]=0),'negative mix saturation');
+      Edited := Wave.MixWave(Wave,3,20,1);
+      Check((Length(Edited)=2044) and (Edited[44+799]=0) and
+        (Edited[44+800]=128) and (Edited[44+1199]=128) and
+        (Edited[44+1600]=64),'mix with silent gap');
+      Check((Wave.Peak(1,20)=1) and (Wave.Peak(2,40)=0.5),'edits changed original');
+      try
+        Wave.EditWave(2,2,20,1,0,0);
+        Check(False,'empty range accepted');
+      except
+        on EMotionAudioError do ;
+      end;
+      try
+        Wave.MixWave(Wave,High(Integer),1,1);
+        Check(False,'oversize mix accepted');
+      except
+        on EMotionAudioError do ;
+      end;
       Wave.Sync(0,24,False);
       Wave.Sync(3,24,True);
       Check(Wave.LastError = '', 'silent sync needs no device');
@@ -104,6 +134,23 @@ begin
     try
       Check(Wave.Peak(0,80) = 1,'stereo right peak');
       Check(Wave.Peak(1,80) = 0,'signed silence');
+      Edited := Wave.EditWave(0,0,80,0.5,0,0);
+      Check((PSmallInt(@Edited[44])^=0) and (PSmallInt(@Edited[46])^=-16384),
+        'signed stereo gain');
+      Edited := Wave.MixWave(Wave,0,80,1);
+      Check((PSmallInt(@Edited[44])^=0) and (PSmallInt(@Edited[46])^=-32768),
+        'signed stereo saturation');
+      Other := TMotionAudio.FromBytes(Mono);
+      try
+        try
+          Wave.MixWave(Other,0,20,1);
+          Check(False,'different formats accepted');
+        except
+          on EMotionAudioError do ;
+        end;
+      finally
+        Other.Free;
+      end;
     finally
       Wave.Free;
     end;

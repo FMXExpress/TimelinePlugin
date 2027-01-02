@@ -128,6 +128,8 @@
         <DCCReference Include="TimeLineComponent\MotionAudio.pas"/>
         <DCCReference Include="TimeLineComponent\MotionExport.pas"/>
         <DCCReference Include="TimeLineComponent\MotionGIF.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionAVI.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionGallery.pas"/>
         <DCCReference Include="TimeLineComponent\MotionHTML.pas"/>
         <DCCReference Include="TimeLineComponent\MotionSymbols.pas"/>
         <DCCReference Include="TimeLineComponent\MotionTimeline.pas"/>

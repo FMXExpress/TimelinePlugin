@@ -119,7 +119,21 @@ stroke for a plain window. The mask enables ClipChildren during evaluation.
 The preview clips direct tracked children in the current mask's local space.
 An arbitrary vector silhouette or an unrelated sibling cannot act as a mask.
 
+## Transforming on the stage
+
+Select an editable, visible pose and switch off **Drag motion path**.
+Drag any square corner to resize while keeping the opposite corner fixed.
+Hold Shift to preserve proportions. Drag the round handle to rotate about
+the marked FMX RotationCenter. Shift snaps rotation to 15 degree increments.
+Drag elsewhere on the stage to move. Each gesture takes one Undo step.
+
 ## Multi-track motion symbols
+
+Right-click the first destination row and choose **Browse motion symbols**.
+Search by timeline or track name. The animated thumbnails show sampled motion
+paths for up to eight tracks. Press Enter or double-click to link the selected
+symbol to existing rows. This also works for a single named source row.
+
 
 Create another TMotionTimeline on the same form. Give every source row a
 unique explicit name and local keys. A source row may have a nil Target.
@@ -168,6 +182,21 @@ Windows playback uses the root timeline's audio. Include MotionAudio.pas
 in the Windows unit search path. Child timelines use the parent clock and
 do not mix their own sound. Other targets retain the data without playback.
 Use WaveBytes and SetWave for programmatic access.
+
+**Trim, gain and fades** starts with the selected range or the timeline
+duration. Frame numbers are one-based and inclusive. The kept audio moves
+to frame 1. Set volume as a percentage and fade lengths in frames.
+**Mix WAV at playhead** combines a second WAV with the current sound starting
+at the current frame. Both files must match in channel count, bit depth and
+sample rate. Mixing clips peaks at the PCM limits. Start with low levels.
+The result is a single WAV. Undo restores the earlier mix. Editing sound
+does not resize the timeline.
+
+**Publish AVI with audio** saves a single pass of the animation with
+uncompressed 24-bit video and the embedded PCM sound, if present.
+Long sound is cut to the video duration. The renderer shares the GIF
+limits and visual support, with frame rates up to 240 fps and full color.
+At 640 by 360 and 24 fps, video alone uses about 16 MiB per second.
 
 **Publish HTML with audio** writes one offline file with playback controls,
 the SVG animation and the full embedded WAV if present. The audio is included
@@ -360,6 +389,7 @@ dcc64 -B -Ebuild -N0build Tests\MotionClipTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionAudioTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionExportTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionGIFTests.dpr
+dcc64 -B -Ebuild -N0build Tests\MotionAVITests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionHTMLTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionSymbolTests.dpr
 dcc64 -B -Ebuild -N0build Tests\MotionPresetTests.dpr
@@ -376,7 +406,7 @@ auto key, FMX preview and disposal while playing. Optional -capture
 writes timeline.bmp and curve.bmp in the working directory. A passing run
 prints PASS and exits with code 0. Use a desktop session.
 
-On Linux, copy the ten Win64 executables into build and run
+On Linux, copy the eleven Win64 executables into build and run
 `bash Tests/run-wine.sh build`. Set WINE to the path of your Wine launcher
 if necessary. Without DISPLAY the script uses xvfb-run (requires Xvfb and
 xauth). Wine needs local Unix socket support. Use a dedicated Wine prefix.

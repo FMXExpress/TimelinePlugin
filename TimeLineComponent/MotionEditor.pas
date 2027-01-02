@@ -17,7 +17,7 @@ uses
   Winapi.Windows, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus,
-  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport, MotionGIF, MotionHTML;
+  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport, MotionGIF, MotionHTML, MotionGallery, MotionAVI;
 
 const
   LabelWidth = 148;
@@ -88,12 +88,19 @@ type
 
 
     StartPose: TMotionPose;
+    HandlePoints: array[0..4] of TPoint;
+    HandlesVisible: Boolean;
+    ActiveHandle, GripSize: Integer;
+    Pivot, DragPivot: TPoint;
+    PreviousAngle, DragAngle: Double;
     PathMode: TCheckBox;
     PathKey: TMotionKey;
     Presets: TComboBox;
     SpanLength: TEdit;
     Zoom: Double;
     FitLeft, FitTop, FitWidth, FitHeight: Double;
+    function StageHandle(X, Y: Integer): Integer;
+    procedure TransformPose(var Pose: TMotionPose; X,Y: Integer; Proportional: Boolean);
     function PathIndex: Integer;
     procedure InsertPreset;
 
@@ -566,6 +573,7 @@ begin
   Command('Save animation clip...',40);
   Command('Insert from library...',41);
   GroupMenu := nil;
+  Command('Browse motion symbols...',58);
   LinkMenu := TMenuItem.Create(FrameMenu);
   LinkMenu.Caption := 'Link motion from';
   FrameMenu.Items.Add(LinkMenu);
@@ -590,14 +598,19 @@ begin
   GroupMenu.Add(ParentMenu);
   GroupMenu := Group('Audio and publishing');
   Command('Embed WAV in timeline...',51);
+  Command('Trim, gain and fades...',59);
+  Command('Mix WAV at playhead...',60);
   Command('Remove embedded WAV',52);
   Command('Publish animated SVG...',53);
   Command('Publish animated GIF...',56);
+  Command('Publish AVI with audio...',61);
   Command('Publish HTML with audio...',57);
   GroupMenu := nil;
   Grid.PopupMenu := FrameMenu;
   Grid.Name := 'FrameGrid';
   Stage.Name := 'MotionStage';
+  Stage.ShowHint := True;
+  Stage.Hint := 'Drag a square to resize or the round handle to rotate. Shift preserves proportions or snaps to 15 degrees.';
   Grid.ShowHint := True;
   Grid.Hint := 'Shift+drag selects keys. Drag a key to move, Ctrl+drag to copy. Ctrl+C/X/V edits key blocks.';
   Scroll.OnChange := RefreshPaint;
@@ -817,11 +830,12 @@ var
 begin
   StopPlayback;
   if (Source = nil) or (Source.Owner = nil) or (Selected = nil) then Exit;
-  C := Source.Owner.FindComponent(TLinkItem(Sender).LineName);
+  if Sender = nil then C := ChooseMotionSymbol(Source)
+  else C := Source.Owner.FindComponent(TLinkItem(Sender).LineName);
   if not (C is TMotionTimeline) or (C = Source) then Exit;
   L := TMotionTimeline(C);
   N := L.Tracks.Count;
-  if (N < 2) or not Editable(Doc.Row,N) then Exit;
+  if (N < 1) or not Editable(Doc.Row,N) then Exit;
   // Resolve every source before writing anything to the draft.
   Probe := TMotionTrack.Create(nil);
   try
@@ -1248,7 +1262,11 @@ begin
       RefreshView;
       Exit;
     end;
-    51..53,56,57: begin
+    58: begin
+      LinkSymbol(nil);
+      Exit;
+    end;
+    51..53,56,57,59..61: begin
       MediaAction(ID);
       Exit;
     end;
@@ -1512,10 +1530,57 @@ procedure TMotionWindow.MediaAction(ID: Integer);
 var
   OpenFile: TOpenDialog;
   SaveFile: TSaveDialog;
-  NewAudio: TMotionAudio;
+  NewAudio, Overlay: TMotionAudio;
+  Wave: TBytes;
+  Values: TArray<string>;
+  Gain: string;
+  First, Last: Integer;
+  procedure ReplaceWave(const Data: TBytes);
+  var
+    Player: TMotionAudio;
+  begin
+    Player := TMotionAudio.FromBytes(Data);
+    try
+      SaveStep;
+      Doc.Wave := Data;
+      Audio.Free;
+      Audio := Player;
+      Player := nil;
+    finally
+      Player.Free;
+    end;
+    RefreshView;
+  end;
 begin
   try
-    if ID in [53,56,57] then
+    if (ID in [59,60]) and (Audio = nil) then
+    begin
+      Status.Caption := 'Embed a WAV before editing or mixing audio.';
+      Exit;
+    end;
+    if ID = 59 then
+    begin
+      First := 0;
+      Last := Doc.Duration-1;
+      if KeyArea.Width > 1 then
+      begin
+        First := KeyArea.Left;
+        Last := KeyArea.Right-1;
+      end;
+      Values := TArray<string>.Create(IntToStr(First+1),IntToStr(Last+1),'100','0','0');
+      if not InputQuery('Keep audio range and move it to frame 1',
+        ['First frame','Last frame (inclusive)','Volume (%)','Fade in (frames)',
+        'Fade out (frames)'],Values) then Exit;
+      First := StrToInt(Values[0]);
+      Last := StrToInt(Values[1]);
+      if (First < 1) or (Last < First) or (Last > MaxMotionFrames) then
+        raise ERangeError.Create('Invalid audio frame range');
+      Wave := Audio.EditWave(First-1,Last-1,FPS,StrToFloat(Values[2])/100,
+        StrToInt(Values[3]),StrToInt(Values[4]));
+      ReplaceWave(Wave);
+      Exit;
+    end;
+    if ID in [53,56,57,61] then
     begin
       SaveFile := TSaveDialog.Create(nil);
       try
@@ -1528,6 +1593,10 @@ begin
             SaveFile.Filter := 'Animated GIF|*.gif';
             SaveFile.DefaultExt := 'gif';
           end;
+          61: begin
+            SaveFile.Filter := 'Uncompressed AVI|*.avi';
+            SaveFile.DefaultExt := 'avi';
+          end;
           57: begin
             SaveFile.Filter := 'Offline HTML player|*.html';
             SaveFile.DefaultExt := 'html';
@@ -1538,6 +1607,7 @@ begin
         case ID of
           53: ExportMotionSVG(SaveFile.FileName,Doc.Tracks,Doc.Duration,FPS,Source);
           56: ExportMotionGIF(SaveFile.FileName,Doc.Tracks,Doc.Duration,FPS,Source);
+          61: ExportMotionAVI(SaveFile.FileName,Doc.Tracks,Doc.Duration,FPS,Source,Doc.Wave);
           57: ExportMotionHTML(SaveFile.FileName,Doc.Tracks,Doc.Duration,FPS,Source,Doc.Wave);
         end;
         Status.Caption := 'Published ' + ExtractFileName(SaveFile.FileName);
@@ -1560,6 +1630,19 @@ begin
         OpenFile.Filter := 'PCM WAV|*.wav';
         OpenFile.Options := [ofFileMustExist,ofNoChangeDir];
         if not OpenFile.Execute then Exit;
+        if ID = 60 then
+        begin
+          Gain := '100';
+          if not InputQuery('Mix at frame '+IntToStr(Doc.Frame+1),'Overlay volume (%)',Gain) then Exit;
+          Overlay := TMotionAudio.Create(OpenFile.FileName);
+          try
+            Wave := Audio.MixWave(Overlay,Doc.Frame,FPS,StrToFloat(Gain)/100);
+          finally
+            Overlay.Free;
+          end;
+          ReplaceWave(Wave);
+          Exit;
+        end;
         NewAudio := TMotionAudio.Create(OpenFile.FileName);
         try
           SaveStep;
@@ -1793,6 +1876,79 @@ begin
   C.FillRect(Rect(R,4,R+2,Grid.Height));
 end;
 
+function TMotionWindow.StageHandle(X, Y: Integer): Integer;
+var
+  I, Distance, Best: Integer;
+begin
+  Result := -1;
+  if not HandlesVisible or PathMode.Checked then Exit;
+  Best := GripSize + 3;
+  for I := High(HandlePoints) downto 0 do
+  begin
+    Distance := Max(Abs(HandlePoints[I].X-X), Abs(HandlePoints[I].Y-Y));
+    if Distance < Best then
+    begin
+      Best := Distance;
+      Result := I;
+    end;
+  end;
+end;
+
+procedure TMotionWindow.TransformPose(var Pose: TMotionPose; X,Y: Integer;
+  Proportional: Boolean);
+var
+  Target: TPreviewAccess;
+  DX, DY, W, H, DW, DH, S, C, AX, AY, RX, RY, Factor, Angle, Delta: Double;
+begin
+  if ActiveHandle = 4 then
+  begin
+    if (X <> DragPivot.X) or (Y <> DragPivot.Y) then
+    begin
+      Angle := ArcTan2(Y-DragPivot.Y,X-DragPivot.X);
+      Delta := Angle - PreviousAngle;
+      if Delta > Pi then Delta := Delta - 2*Pi;
+      if Delta < -Pi then Delta := Delta + 2*Pi;
+      DragAngle := DragAngle + RadToDeg(Delta);
+      PreviousAngle := Angle;
+    end;
+    if Proportional then Pose.Angle := Round(DragAngle/15)*15
+    else Pose.Angle := DragAngle;
+    Exit;
+  end;
+  DX := (X-Origin.X)/Zoom;
+  DY := (Y-Origin.Y)/Zoom;
+  if ActiveHandle < 0 then
+  begin
+    Pose.X := Pose.X + DX;
+    Pose.Y := Pose.Y + DY;
+    Exit;
+  end;
+  Target := TPreviewAccess(Selected.Target);
+  if (Target.Width <= 0) or (Target.Height <= 0) then Exit;
+  W := Target.Width*StartPose.ScaleX;
+  H := Target.Height*StartPose.ScaleY;
+  // Measure the pointer displacement in the rotated object's local axes.
+  S := Sin(DegToRad(StartPose.Angle));
+  C := Cos(DegToRad(StartPose.Angle));
+  AX := Ord(ActiveHandle in [0,3]);
+  AY := Ord(ActiveHandle in [0,1]);
+  DW := (C*DX + S*DY)*(1-2*AX);
+  DH := (C*DY - S*DX)*(1-2*AY);
+  if Proportional and (W*W+H*H > 0) then
+  begin
+    Factor := (W*DW + H*DH)/(W*W+H*H);
+    DW := W*Factor;
+    DH := H*Factor;
+  end;
+  Pose.ScaleX := (W+DW)/Target.Width;
+  Pose.ScaleY := (H+DH)/Target.Height;
+  // Compensate for the moving rotation center to pin the opposite corner.
+  RX := Target.RotationCenter.X;
+  RY := Target.RotationCenter.Y;
+  Pose.X := Pose.X - RX*DW - C*(AX-RX)*DW + S*(AY-RY)*DH;
+  Pose.Y := Pose.Y - RY*DH - S*(AX-RX)*DW - C*(AY-RY)*DH;
+end;
+
 procedure TMotionWindow.PaintStage(Sender: TObject);
 const
   Paper = $332B25;
@@ -1897,6 +2053,8 @@ var
     P: TMotionPose;
     Target: TMotionTarget;
     Corners: array[0..3] of TPoint;
+    Mid: TPoint;
+    J, Stem: Integer;
     W, H, CX, CY, Sine, Cosine, Strength, Angle: Double;
     Ink: TColor;
     Caption: string;
@@ -1942,10 +2100,46 @@ var
       if P.Opacity < 1 then Caption := Caption + Format(' %d%%', [Round(P.Opacity*100)]);
       C.Font.Color := Ink;
       C.TextOut(Corners[0].X+3,Corners[0].Y+3,Caption);
+      if (Index = Doc.Row) and not PathMode.Checked and not Doc.Tracks[Index].Locked
+        and (Doc.Tracks[Index].SourceTimeline = nil) then
+      begin
+        HandlesVisible := True;
+        GripSize := Max(4,MulDiv(4,CurrentPPI,96));
+        Pivot := Vertex(CX,CY);
+        Mid := Vertex(W/2,0);
+        Stem := GripSize*5;
+        if H < 0 then Stem := -Stem;
+        HandlePoints[4] := Point(Mid.X+Round(Stem*Sine), Mid.Y-Round(Stem*Cosine));
+        // Move the rotation control to the opposite edge near the stage border.
+        if (HandlePoints[4].X < GripSize) or (HandlePoints[4].Y < GripSize) or
+          (HandlePoints[4].X >= Stage.Width-GripSize) or
+          (HandlePoints[4].Y >= Stage.Height-GripSize) then
+        begin
+          Mid := Vertex(W/2,H);
+          HandlePoints[4] := Point(Mid.X-Round(Stem*Sine),Mid.Y+Round(Stem*Cosine));
+        end;
+        C.Pen.Color := $64C9FF;
+        C.MoveTo(Mid.X,Mid.Y);
+        C.LineTo(HandlePoints[4].X,HandlePoints[4].Y);
+        C.Brush.Style := bsSolid;
+        C.Brush.Color := Paper;
+        for J := 0 to 3 do
+        begin
+          HandlePoints[J] := Corners[J];
+          C.Rectangle(Corners[J].X-GripSize,Corners[J].Y-GripSize,
+            Corners[J].X+GripSize+1,Corners[J].Y+GripSize+1);
+        end;
+        C.Brush.Color := $64C9FF;
+        C.Ellipse(HandlePoints[4].X-GripSize,HandlePoints[4].Y-GripSize,
+          HandlePoints[4].X+GripSize+1,HandlePoints[4].Y+GripSize+1);
+        C.Brush.Color := Paper;
+        C.Ellipse(Pivot.X-3,Pivot.Y-3,Pivot.X+4,Pivot.Y+4);
+      end;
     end;
     C.Brush.Style := bsSolid;
   end;
 begin
+  HandlesVisible := False;
   C := Stage.Canvas;
   C.Brush.Color := $211C19;
   C.FillRect(Stage.ClientRect);
@@ -2081,6 +2275,14 @@ begin
     end;
     StartPose := Selected.Channel.Sample(Doc.Frame);
     if not StartPose.Visible then Exit;
+    Stage.Repaint;
+    ActiveHandle := StageHandle(X,Y);
+    if ActiveHandle = 4 then
+    begin
+      DragPivot := Pivot;
+      DragAngle := StartPose.Angle;
+      PreviousAngle := ArcTan2(Y-DragPivot.Y,X-DragPivot.X);
+    end;
     Origin := Point(X,Y);
     SavedDrag := False;
     Drag := True;
@@ -2094,6 +2296,14 @@ var
 begin
   if not (ssLeft in Shift) then
   begin
+    if Sender = Stage then
+      case StageHandle(X,Y) of
+        0,2: Stage.Cursor := crSizeNWSE;
+        1,3: Stage.Cursor := crSizeNESW;
+        4: Stage.Cursor := crCross;
+      else
+        Stage.Cursor := crDefault;
+      end;
     Drag := False;
     Scrub := False;
     if Assigned(Pending) then
@@ -2137,6 +2347,9 @@ begin
   end
   else if Drag and (Sender = Stage) then
   begin
+    if (Selected = nil) or (Selected.Target = nil) or Selected.Hidden
+      or Selected.Locked or Assigned(Selected.SourceTimeline) or (Zoom <= 0) then Exit;
+    if not SavedDrag and (X = Origin.X) and (Y = Origin.Y) then Exit;
     if not SavedDrag then
     begin
       SaveStep;
@@ -2152,8 +2365,7 @@ begin
     else
     begin
       P := StartPose;
-      P.X := P.X + (X - Origin.X) / Zoom;
-      P.Y := P.Y + (Y - Origin.Y) / Zoom;
+      TransformPose(P,X,Y,ssShift in Shift);
       Selected.Channel.Put(Doc.Frame, P, CurrentEase);
     end;
   end

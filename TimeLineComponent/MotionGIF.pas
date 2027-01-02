@@ -2,7 +2,13 @@ unit MotionGIF;
 
 interface
 
-uses MotionTimeline;
+uses FMX.Graphics, MotionTimeline;
+
+type
+  TMotionFrameSink = reference to procedure(Frame: Integer; Image: TBitmap);
+
+procedure RenderMotionFrames(Tracks: TMotionTracks; Duration: Integer;
+  Root: TMotionTimeline; const Sink: TMotionFrameSink);
 
 procedure ExportMotionGIF(const FileName: string; Tracks: TMotionTracks;
   Duration, FPS: Integer; Root: TMotionTimeline);
@@ -11,7 +17,7 @@ implementation
 
 uses
   System.SysUtils, System.Classes, System.Types, System.Math, System.Math.Vectors,
-  FMX.Types, FMX.Controls, FMX.Objects, FMX.Graphics, FMX.Forms, FMX.StdCtrls,
+  FMX.Types, FMX.Controls, FMX.Objects, FMX.Forms, FMX.StdCtrls,
   MotionCore;
 
 type
@@ -208,15 +214,14 @@ begin
   C.FillText(R,Caption,False,Alpha,[],TTextAlign.Center,TTextAlign.Center);
 end;
 
-procedure ExportMotionGIF(const FileName: string; Tracks: TMotionTracks;
-  Duration, FPS: Integer; Root: TMotionTimeline);
+procedure RenderMotionFrames(Tracks: TMotionTracks; Duration: Integer;
+  Root: TMotionTimeline; const Sink: TMotionFrameSink);
 const
   MaxLayers = 1024;
 var
   Layers: TArray<TLayer>;
   Count, Visited, I,J,F,W,H: Integer;
   Bitmap: TBitmap;
-  S: TMemoryStream;
   Canvas: TCanvas;
 
   procedure Collect(Line: TMotionTimeline; Rows: TMotionTracks; Depth: Integer);
@@ -227,7 +232,7 @@ var
   begin
     Inc(Visited);
     if (Depth > 64) or (Visited > MaxLayers) then
-      raise ERangeError.Create('Timeline tree exceeds GIF limits');
+      raise ERangeError.Create('Timeline tree exceeds raster limits');
     for K := 0 to Rows.Count-1 do
     begin
       T := Rows[K];
@@ -237,7 +242,7 @@ var
       if Slot = Count then
       begin
         if (Count = MaxLayers) or (Duration > 200000 div (Count+1)) then
-          raise ERangeError.Create('GIF exceeds 1024 layers or 200000 layer frames');
+          raise ERangeError.Create('Raster export exceeds 1024 layers or 200000 layer frames');
         Inc(Count);
       end
       else if T.EffectiveChannel.Count = 0 then Continue;
@@ -269,7 +274,7 @@ var
     M: TMatrix;
     State: TCanvasSaveState;
   begin
-    if Depth > 64 then raise ERangeError.Create('Control tree exceeds GIF limits');
+    if Depth > 64 then raise ERangeError.Create('Control tree exceeds raster limits');
     T := Layers[Index].Track;
     if T.Hidden or T.Guide then Exit;
     A := T.EffectiveChannel;
@@ -294,8 +299,8 @@ var
   end;
 
 begin
-  if (Tracks = nil) or (Duration < 1) or (Duration > 10000) or (FPS < 1) or (FPS > 100) then
-    raise EArgumentException.Create('GIF requires 1..100 fps and 1..10000 frames');
+  if (Tracks = nil) or (Duration < 1) or (Duration > 10000) or not Assigned(Sink) then
+    raise EArgumentException.Create('Expected a frame sink and 1..10000 frames');
   SetLength(Layers,MaxLayers);
   Count := 0;
   Visited := 0;
@@ -318,29 +323,42 @@ begin
   end;
   if (W < 1) or (H < 1) or (W > 4096) or (H > 4096) or
      (Int64(W)*H*Duration > 100000000) then
-    raise ERangeError.Create('GIF exceeds 4096 pixels per side or 100 million total pixels');
+    raise ERangeError.Create('Raster export exceeds 4096 pixels per side or 100 million total pixels');
+  Bitmap := TBitmap.Create(W,H);
+  try
+    Canvas := Bitmap.Canvas;
+    for F := 0 to Duration-1 do
+    begin
+      if not Canvas.BeginScene then raise EInvalidOp.Create('Cannot render animation frame');
+      try
+        Canvas.Clear($FFFFFFFF);
+        for I := 0 to Count-1 do
+          if Layers[I].Parent < 0 then Draw(I,0,TMatrix.Identity,1);
+      finally
+        Canvas.EndScene;
+      end;
+      Sink(F,Bitmap);
+    end;
+  finally
+    Bitmap.Free;
+  end;
+end;
+
+procedure ExportMotionGIF(const FileName: string; Tracks: TMotionTracks;
+  Duration, FPS: Integer; Root: TMotionTimeline);
+var
+  S: TMemoryStream;
+begin
+  if (FPS < 1) or (FPS > 100) then
+    raise EArgumentException.Create('GIF requires 1..100 fps');
   S := TMemoryStream.Create;
   try
-    Header(S,W,H,(Root = nil) or Root.Loop);
-    Bitmap := TBitmap.Create(W,H);
-    try
-      Canvas := Bitmap.Canvas;
-      for F := 0 to Duration-1 do
+    RenderMotionFrames(Tracks,Duration,Root,
+      procedure(F: Integer; Image: TBitmap)
       begin
-        if not Canvas.BeginScene then raise EInvalidOp.Create('Cannot render GIF frame');
-        try
-          Canvas.Clear($FFFFFFFF);
-          for I := 0 to Count-1 do
-            if Layers[I].Parent < 0 then Draw(I,0,TMatrix.Identity,1);
-        finally
-          Canvas.EndScene;
-        end;
-        // Round cumulative timestamps so fractional centiseconds never drift.
-        WriteFrame(S,Bitmap,((F+1)*100+FPS div 2) div FPS - (F*100+FPS div 2) div FPS);
-      end;
-    finally
-      Bitmap.Free;
-    end;
+        if F = 0 then Header(S,Image.Width,Image.Height,(Root = nil) or Root.Loop);
+        WriteFrame(S,Image,((F+1)*100+FPS div 2) div FPS - (F*100+FPS div 2) div FPS);
+      end);
     Put(S,$3B);
     S.SaveToFile(FileName);
   finally

@@ -20,6 +20,7 @@ type
     FDevice: HWAVEOUT;
     FHeader: TWaveHdr;
     FPrepared: Boolean;
+    function NewWave(N: Integer): TBytes;
     procedure Load(S: TStream);
     procedure Stop;
     function Check(Code: Cardinal): Boolean;
@@ -28,6 +29,11 @@ type
     constructor Create(const FileName: string);
     constructor FromBytes(const Data: TBytes);
     function WaveBytes: TBytes;
+    // New buffers, no changes to the playing source. All frame ranges are inclusive.
+    function EditWave(First, Last, FPS: Integer; Gain: Single;
+      FadeIn, FadeOut: Integer): TBytes;
+    function MixWave(Overlay: TMotionAudio; StartFrame, FPS: Integer;
+      Gain: Single): TBytes;
     destructor Destroy; override;
     procedure Sync(Frame, FPS: Integer; Playing: Boolean);
     function Peak(Frame, FPS: Integer): Single;
@@ -36,6 +42,11 @@ type
   end;
 
 implementation
+
+uses System.Math;
+
+const
+  MaxBytes = 128 * 1024 * 1024;
 
 procedure Require(Valid: Boolean; const MessageText: string);
 begin
@@ -70,12 +81,9 @@ begin
   end;
 end;
 
-function TMotionAudio.WaveBytes: TBytes;
-var
-  N: Integer;
+function TMotionAudio.NewWave(N: Integer): TBytes;
 begin
   // Emit only PCM and its format. Do not embed filenames or RIFF metadata.
-  N := Length(FPCM);
   Result := nil;
   SetLength(Result,44+N+(N and 1));
   PCardinal(@Result[0])^ := $46464952;
@@ -86,12 +94,103 @@ begin
   Move(FFormat,Result[20],16);
   PCardinal(@Result[36])^ := $61746164;
   PCardinal(@Result[40])^ := N;
-  Move(FPCM[0],Result[44],N);
+end;
+
+function TMotionAudio.WaveBytes: TBytes;
+begin
+  Result := NewWave(Length(FPCM));
+  Move(FPCM[0],Result[44],Length(FPCM));
+end;
+
+procedure CheckEdit(FPS: Integer; Gain: Single);
+begin
+  Require((FPS >= 1) and (FPS <= 240),'Expected 1 to 240 fps');
+  Require(not IsNan(Gain) and not IsInfinite(Gain) and (Gain >= 0),
+    'Gain must be a finite nonnegative multiplier');
+end;
+
+function SampleAt(const PCM: TBytes; I, Size: Integer): Integer; inline;
+begin
+  if Size = 1 then Result := Integer(PCM[I])-128
+  else Result := PSmallInt(@PCM[I])^;
+end;
+
+procedure StoreSample(var PCM: TBytes; I, Size: Integer; V: Double); inline;
+begin
+  if Size = 1 then PCM[I] := Byte(Round(EnsureRange(V,-128.0,127.0))+128)
+  else PSmallInt(@PCM[I])^ := SmallInt(Round(EnsureRange(V,-32768.0,32767.0)));
+end;
+
+function TMotionAudio.EditWave(First, Last, FPS: Integer; Gain: Single;
+  FadeIn, FadeOut: Integer): TBytes;
+var
+  Start, N, I, J, Block, Size, Count, InSamples, OutSamples: Integer;
+  Factor: Double;
+begin
+  CheckEdit(FPS,Gain);
+  Require((First >= 0) and (Last >= First),'Invalid WAV selection');
+  Require((FadeIn >= 0) and (FadeOut >= 0),'Fade lengths must be nonnegative');
+  Start := Offset(First,FPS);
+  N := Offset(Int64(Last)+1,FPS)-Start;
+  Require(N > 0,'Selection begins after the audio ends');
+  Result := NewWave(N);
+  if (Gain = 1) and (FadeIn = 0) and (FadeOut = 0) then
+  begin
+    Move(FPCM[Start],Result[44],N);
+    Exit;
+  end;
+  Block := FFormat.nBlockAlign;
+  Size := FFormat.wBitsPerSample div 8;
+  Count := N div Block;
+  InSamples := Min(N,Offset(FadeIn,FPS)) div Block;
+  OutSamples := Min(N,Offset(FadeOut,FPS)) div Block;
+  // Both channels use the same envelope. Overlapping fades multiply.
+  for I := 0 to Count-1 do
+  begin
+    Factor := Gain;
+    if I < InSamples then Factor := Factor*I/Max(1,InSamples-1);
+    if Count-1-I < OutSamples then
+      Factor := Factor*(Count-1-I)/Max(1,OutSamples-1);
+    J := I*Block;
+    StoreSample(Result,44+J,Size,SampleAt(FPCM,Start+J,Size)*Factor);
+    if FFormat.nChannels = 2 then
+      StoreSample(Result,44+J+Size,Size,SampleAt(FPCM,Start+J+Size,Size)*Factor);
+  end;
+end;
+
+function TMotionAudio.MixWave(Overlay: TMotionAudio; StartFrame, FPS: Integer;
+  Gain: Single): TBytes;
+var
+  AtByte: Int64;
+  Start, N, I, Size, Silence: Integer;
+begin
+  CheckEdit(FPS,Gain);
+  Require(Assigned(Overlay),'Choose an overlay WAV');
+  Require(StartFrame >= 0,'Invalid overlay start');
+  Require((FFormat.nChannels = Overlay.FFormat.nChannels) and
+    (FFormat.nSamplesPerSec = Overlay.FFormat.nSamplesPerSec) and
+    (FFormat.wBitsPerSample = Overlay.FFormat.wBitsPerSample),
+    'Both WAV files must have the same sample rate, channel count and bit depth');
+  AtByte := (Int64(StartFrame)*FFormat.nSamplesPerSec div FPS)*FFormat.nBlockAlign;
+  Require(AtByte+Length(Overlay.FPCM) <= MaxBytes,'Mixed audio exceeds 128 MiB');
+  Start := Integer(AtByte);
+  N := Max(Length(FPCM),Start+Length(Overlay.FPCM));
+  Result := NewWave(N);
+  Move(FPCM[0],Result[44],Length(FPCM));
+  Size := FFormat.wBitsPerSample div 8;
+  if Size = 1 then Silence := 128 else Silence := 0;
+  if N > Length(FPCM) then
+    FillChar(Result[44+Length(FPCM)],N-Length(FPCM),Silence);
+  I := 0;
+  while I < Length(Overlay.FPCM) do
+  begin
+    StoreSample(Result,44+Start+I,Size,SampleAt(Result,44+Start+I,Size) +
+      SampleAt(Overlay.FPCM,I,Size)*Double(Gain));
+    Inc(I,Size);
+  end;
 end;
 
 procedure TMotionAudio.Load(S: TStream);
-const
-  MaxBytes = 128 * 1024 * 1024;
 var
   Limit, Next, DataStart: Int64;
   Tag, Size, DataSize: Cardinal;
