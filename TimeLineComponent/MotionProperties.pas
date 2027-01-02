@@ -25,6 +25,11 @@ type
     procedure Apply(Frame: Integer; var Pose: TMotionPose);
     procedure Put(Field, Frame: Integer; Value: Single);
     procedure Remove(Field, Frame: Integer);
+    // False leaves the field untouched, including drops onto the source.
+    function MoveKey(Field, FromFrame, ToFrame: Integer; Duplicate: Boolean): Boolean;
+    function ValueAt(Field, Frame: Integer): Single;
+    // First key at or after Frame, or Count(Field) if none follows.
+    function FirstIndex(Field, Frame: Integer): Integer;
     function Encode: string;
     function HasKey(Field, Frame: Integer): Boolean;
     function Count(Field: Integer): Integer;
@@ -130,6 +135,48 @@ begin
   I := LowerBound(Keys,Frame);
   if (I < Keys.Count) and (Keys[I].Frame = Frame) then Keys.Delete(I);
   if Keys.Count = 0 then FreeAndNil(FKeys[Field]);
+end;
+
+function TMotionProperties.MoveKey(Field, FromFrame, ToFrame: Integer;
+  Duplicate: Boolean): Boolean;
+var
+  Keys: TKeys;
+  Src, Dest: Integer;
+  K: TScalarKey;
+begin
+  CheckField(Field);
+  Result := False;
+  Keys := FKeys[Field];
+  if (Keys = nil) or (FromFrame = ToFrame) or (ToFrame < 0) or
+     (ToFrame >= MaxMotionFrames) then Exit;
+  Src := LowerBound(Keys,FromFrame);
+  if (Src = Keys.Count) or (Keys[Src].Frame <> FromFrame) then Exit;
+  Dest := LowerBound(Keys,ToFrame);
+  if (Dest < Keys.Count) and (Keys[Dest].Frame = ToFrame) then Exit;
+  K := Keys[Src];
+  K.Frame := ToFrame;
+  // Inserting first preserves the original if the list cannot grow.
+  Keys.Insert(Dest,K);
+  if not Duplicate then
+  begin
+    if Dest <= Src then Inc(Src);
+    Keys.Delete(Src);
+  end;
+  Result := True;
+end;
+
+function TMotionProperties.ValueAt(Field, Frame: Integer): Single;
+begin
+  if Count(Field) = 0 then
+    raise ERangeError.Create('Cannot sample an empty property channel');
+  Result := Sample(FKeys[Field],Frame);
+end;
+
+function TMotionProperties.FirstIndex(Field, Frame: Integer): Integer;
+begin
+  CheckField(Field);
+  if FKeys[Field] = nil then Exit(0);
+  Result := LowerBound(FKeys[Field],Frame);
 end;
 
 function TMotionProperties.HasKey(Field, Frame: Integer): Boolean;

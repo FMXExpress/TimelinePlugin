@@ -19,6 +19,7 @@ uses
   MotionGIF in '..\TimeLineComponent\MotionGIF.pas',
   MotionAVI in '..\TimeLineComponent\MotionAVI.pas',
   MotionGallery in '..\TimeLineComponent\MotionGallery.pas',
+  MotionLanes in '..\TimeLineComponent\MotionLanes.pas',
   MotionGraph in '..\TimeLineComponent\MotionGraph.pas',
   MotionHTML in '..\TimeLineComponent\MotionHTML.pas',
   MotionSymbols in '..\TimeLineComponent\MotionSymbols.pas',
@@ -305,6 +306,10 @@ begin
     if FindCmdLineSwitch('screens',True) then
     begin
       Snapshot(F,'timeline');
+      Press(F,'Lanes');
+      F.Repaint;
+      Snapshot(F,'lanes');
+      Press(F,'Lanes');
       Pass := 2;
       Timer.Enabled := True;
       Press(F,'Edit curve...');
@@ -376,6 +381,74 @@ begin
   end;
 end;
 
+procedure TestLanes(Line: TMotionTimeline);
+const
+  Initial = '0:0:48;0:12:96;1:6:72';
+var
+  Host, Editor: Vcl.Forms.TForm;
+  TestLine: TMotionTimeline;
+  Lanes: TMotionLanes;
+  Stage: TPaintBox;
+  Keys: TMotionProperties;
+begin
+  Host := Vcl.Forms.TForm.CreateNew(nil);
+  try
+    TestLine := TMotionTimeline.Create(Host);
+    TestLine.Tracks.Assign(Line.Tracks);
+    TestLine.Tracks[0].PropertyKeys := Initial;
+    Host.ClientWidth := 1100;
+    Host.ClientHeight := 720;
+    Host.Show;
+    Editor := CreateMotionPanel(Host,TestLine,nil);
+    Press(Editor,'Lanes');
+    Lanes := Editor.FindComponent('PropertyLanes') as TMotionLanes;
+    Check(Assigned(Lanes) and Lanes.Visible and Assigned(Lanes.OnEdit),
+      'Property lanes missing');
+    Lanes.OnEdit(Lanes,0,0,12,2);
+    Check(not MotionPanelDirty(Editor),'Occupied lane key allowed a move');
+    Lanes.OnEdit(Lanes,0,0,6,2);
+    Check(MotionPanelDirty(Editor) and (TestLine.Tracks[0].PropertyKeys=Initial),
+      'Lane move leaked into source');
+    Lanes.OnEdit(Lanes,0,6,9,3);
+    Lanes.OnEdit(Lanes,0,12,12,4);
+    Press(Editor,'Undo');
+    Press(Editor,'Apply');
+    Keys := TMotionProperties.Create(TestLine.Tracks[0].PropertyKeys);
+    try
+      Check((Keys.Count(0)=3) and not Keys.HasKey(0,0) and Keys.HasKey(0,6)
+        and Keys.HasKey(0,9) and Keys.HasKey(0,12),'Lane move, duplicate or undo');
+      Check((Keys.ValueAt(0,6)=48) and (Keys.ValueAt(0,9)=48)
+        and (Keys.ValueAt(0,12)=96),'Lane value changed');
+      Check((Keys.Count(1)=1) and Keys.HasKey(1,6) and (Keys.ValueAt(1,6)=72),
+        'Lane edit changed another property');
+    finally
+      Keys.Free;
+    end;
+    Check(TestLine.Tracks[0].Channel.HasKey(0) and not TestLine.Tracks[0].Channel.HasKey(6),
+      'Lane edit changed base keys');
+    Lanes.OnEdit(Lanes,0,9,9,4);
+    Press(Editor,'Apply');
+    Keys := TMotionProperties.Create(TestLine.Tracks[0].PropertyKeys);
+    try
+      Check((Keys.Count(0)=2) and not Keys.HasKey(0,9),'Lane deletion failed');
+    finally
+      Keys.Free;
+    end;
+    Lanes.OnEdit(Lanes,0,6,6,0);
+    Stage := Editor.FindComponent('MotionStage') as TPaintBox;
+    Stage.Repaint;
+    Stage.OnMouseDown(Stage,mbLeft,[ssLeft],8,8);
+    Stage.OnMouseMove(Stage,[ssLeft],28,8);
+    Stage.OnMouseUp(Stage,mbLeft,[],28,8);
+    Press(Editor,'Apply');
+    Check((TestLine.Tracks[0].SamplePose(6).X>48) and
+      (TestLine.Tracks[0].SamplePose(6).Y=72) and
+      not TestLine.Tracks[0].Channel.HasKey(6),'Stage must edit the active X lane only');
+  finally
+    Host.Free;
+  end;
+end;
+
 procedure TestHandles(Line: TMotionTimeline);
 var
   Host, Editor: Vcl.Forms.TForm;
@@ -439,7 +512,11 @@ procedure TDriver.Run(Line: TMotionTimeline);
 var
   A: TMotionChannel;
 begin
-  if not FindCmdLineSwitch('screens',True) then TestHandles(Line);
+  if not FindCmdLineSwitch('screens',True) then
+  begin
+    TestLanes(Line);
+    TestHandles(Line);
+  end;
   Timer := Vcl.ExtCtrls.TTimer.Create(nil);
   try
     Timer.Enabled := False;
@@ -524,6 +601,11 @@ begin
     SymbolLine.Tracks[1].TrackName := 'Base';
     SymbolLine.Tracks[0].Channel.Put(30,TMotionPose.AtXY(180,140),meOut);
     SymbolLine.Tracks[1].Channel.Put(30,TMotionPose.AtXY(32,210),meOut);
+    if FindCmdLineSwitch('screens',True) then
+      Line.Tracks[0].PropertyKeys :=
+        '0:0:48;0:24:320;0:48:544;1:0:32;1:12:220;1:24:32;1:36:220;1:48:32;' +
+        '2:0:1;2:12:1.4;2:24:1;3:0:1;3:12:0.7;3:24:1;' +
+        '4:0:0;4:32:180;4:48:360;5:0:1;5:18:0.4;5:42:1';
     if FindCmdLineSwitch('test',True) or FindCmdLineSwitch('screens',True) then
     begin
       Driver := TDriver.Create;

@@ -154,6 +154,19 @@ motion path. Use the timeline grid for retiming.
 
 ### Independent property keys
 
+Click **Lanes** in the footer to expand the selected track into X, Y, Scale X,
+Scale Y, angle and opacity rows. Each row shows its current value, a curve
+over the visible frame range and a diamond at each independent key. Click
+or scrub an empty cell to move the playhead. Double-click a cell to add or
+change a value. Drag a diamond horizontally to move it or hold Ctrl to
+duplicate it. An occupied destination blocks the edit. Right-click a diamond
+to remove it. Each change is undoable. Locked and linked rows allow scrubbing
+only. Use **Make independent** to copy both the linked pose and property keys.
+
+Dragging a control on the stage writes changed properties to their existing
+independent lanes. Properties without their own lane keys still use the
+base pose. Removing the last key on a lane restores the base animation.
+
 Choose **Independent property keys** on a local track with pose keys. The
 dialog shows the current sampled values next to six fields. Enter a number
 to key just that property at the playhead. Clear a field to remove its key
@@ -437,7 +450,7 @@ on a disposable copy, then delete the selected timeline and close the form.
 
 On a Windows desktop, run **Capture.cmd** next to MotionHarness.exe. The
 launcher creates a fresh folder and opens it after capturing timeline.bmp,
-curve.bmp and graph.bmp. This uses the actual standalone editor on disposable
+lanes.bmp, curve.bmp and graph.bmp. This uses the actual standalone editor on disposable
 data. It omits the IDE dock and does not run the regression suite. For a
 source build use Tests/Capture.cmd after building into build.
 
@@ -475,7 +488,7 @@ handlers. It checks Cancel, locked edits, key creation, pose dragging,
 retiming, undo/redo, blank keys, custom easing and Apply. It then tests
 repeated embedded commits, external edit conflicts, Revert, target selection,
 auto key, FMX preview and disposal while playing. Optional -capture
-writes timeline.bmp, curve.bmp and graph.bmp in the working directory. A passing run
+writes timeline.bmp, lanes.bmp, curve.bmp and graph.bmp in the working directory. A passing run
 prints PASS and exits with code 0. Use a desktop session.
 
 On Linux, copy the fourteen Win64 executables into build and run

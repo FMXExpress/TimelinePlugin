@@ -25,6 +25,52 @@ begin
   raise Exception.Create('Invalid key accepted: '+Text);
 end;
 
+procedure TestRetiming;
+var
+  A: TMotionProperties;
+  Before: string;
+  Original: Single;
+begin
+  A := TMotionProperties.Create('0:3:10;0:9:40;1:4:99');
+  try
+    Check((A.FirstIndex(0,-1)=0) and (A.FirstIndex(0,3)=0) and
+      (A.FirstIndex(0,4)=1) and (A.FirstIndex(0,9)=1) and
+      (A.FirstIndex(0,10)=2) and (A.FirstIndex(5,4)=0),'visible key bounds');
+    Check((A.ValueAt(0,0)=10) and (A.ValueAt(0,6)=25) and
+      (A.ValueAt(0,10)=40),'value sample and endpoint holds');
+    try
+      A.ValueAt(5,0);
+      Check(False,'empty property sampled');
+    except
+      on ERangeError do ;
+    end;
+    Before := A.Encode;
+    Check(not A.MoveKey(0,3,9,False),'move collision');
+    Check(not A.MoveKey(0,9,3,True),'duplicate collision');
+    Check(not A.MoveKey(0,3,3,False),'stationary drop');
+    Check(not A.MoveKey(0,4,5,False),'missing source');
+    Check(not A.MoveKey(5,0,1,True),'empty source');
+    Check(not A.MoveKey(0,3,-1,False),'negative destination');
+    Check(not A.MoveKey(0,3,MaxMotionFrames,True),'late destination');
+    Check(A.Encode=Before,'rejected drop mutated keys');
+    Check(A.MoveKey(0,3,MaxMotionFrames-1,False),'move to end');
+    Check((A.KeyFrame(0,0)=9) and (A.KeyFrame(0,1)=MaxMotionFrames-1) and
+      (A.ValueAt(0,MaxMotionFrames-1)=10),'forward move order');
+    Check(A.MoveKey(0,MaxMotionFrames-1,0,False),'move to start');
+    Check((A.KeyFrame(0,0)=0) and (A.KeyFrame(0,1)=9) and (A.Count(0)=2),
+      'backward move order');
+    Check(A.MoveKey(0,0,4,True),'duplicate onto other field time');
+    Check((A.Count(0)=3) and A.HasKey(0,0) and (A.ValueAt(0,4)=10) and
+      (A.ValueAt(1,4)=99),'duplicate and independent fields');
+    Original := 0.123456789;
+    A.Put(5,8,Original);
+    Check(A.MoveKey(5,8,7,False) and (A.ValueAt(5,7)=Original) and
+      not A.HasKey(5,8),'single key precision');
+  finally
+    A.Free;
+  end;
+end;
+
 procedure Run;
 var
   A, B: TMotionProperties;
@@ -89,6 +135,7 @@ end;
 
 begin
   try
+    TestRetiming;
     Run;
     Writeln('PASS MotionPropertyTests');
   except

@@ -135,6 +135,7 @@
         <DCCReference Include="TimeLineComponent\MotionAVI.pas"/>
         <DCCReference Include="TimeLineComponent\MotionGallery.pas"/>
         <DCCReference Include="TimeLineComponent\MotionGraph.pas"/>
+        <DCCReference Include="TimeLineComponent\MotionLanes.pas"/>
         <DCCReference Include="TimeLineComponent\MotionHTML.pas"/>
         <DCCReference Include="TimeLineComponent\MotionSymbols.pas"/>
         <DCCReference Include="TimeLineComponent\MotionTimeline.pas"/>

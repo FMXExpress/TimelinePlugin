@@ -52,6 +52,7 @@ type
     function IsPath: Boolean;
     function Capture: TMotionPose;
     function EffectiveChannel: TMotionChannel;
+    function EffectivePropertyKeys: string;
     function EffectivePivotX: Single;
     function EffectivePivotY: Single;
     procedure Apply(Frame: Integer);
@@ -407,6 +408,11 @@ end;
 function TMotionTrack.EffectiveChannel: TMotionChannel;
 begin
   Result := MotionSource.Channel;
+end;
+
+function TMotionTrack.EffectivePropertyKeys: string;
+begin
+  Result := MotionSource.PropertyKeys;
 end;
 
 function TMotionTrack.SamplePose(Frame: Integer): TMotionPose;

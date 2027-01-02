@@ -58,6 +58,7 @@ contains
   MotionAVI in 'TimeLineComponent\MotionAVI.pas',
   MotionGallery in 'TimeLineComponent\MotionGallery.pas',
   MotionGraph in 'TimeLineComponent\MotionGraph.pas',
+  MotionLanes in 'TimeLineComponent\MotionLanes.pas',
   MotionHTML in 'TimeLineComponent\MotionHTML.pas',
   MotionSymbols in 'TimeLineComponent\MotionSymbols.pas',
   DockableBaseTimeLineForm in 'DockableForm\DockableBaseTimeLineForm.pas' {DockableBaseTimeLineForm},

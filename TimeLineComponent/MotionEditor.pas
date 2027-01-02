@@ -17,7 +17,7 @@ uses
   Winapi.Windows, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus,
-  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport, MotionGIF, MotionHTML, MotionGallery, MotionAVI, MotionGraph, MotionProperties, MotionSceneEditor;
+  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport, MotionGIF, MotionHTML, MotionGallery, MotionAVI, MotionGraph, MotionProperties, MotionSceneEditor, MotionLanes;
 
 const
   LabelWidth = 148;
@@ -62,6 +62,8 @@ type
     LastChange: UInt64;
     UndoList, RedoList: THistory;
     Grid, Stage: TPaintBox;
+    Lanes: TMotionLanes;
+    TimelinePanel: TPanel;
     Scroll, Rows: TScrollBar;
     Targets, Easing: TComboBox;
     Status: TLabel;
@@ -120,6 +122,9 @@ type
     procedure LinkTrack(Sender: TObject);
     procedure ClipAction(ID: Integer);
     procedure SingleCell;
+    procedure BindLanes;
+    procedure EditLane(Sender: TObject; Field,FromFrame,ToFrame,Action: Integer);
+    procedure StorePose(const P: TMotionPose);
     procedure EditKeys(ID: Integer);
     procedure DropKeys;
     function Editable(First, N: Integer): Boolean;
@@ -329,11 +334,53 @@ begin
   RefreshView;
 end;
 
+procedure TMotionWindow.StorePose(const P: TMotionPose);
+var
+  T: TMotionTrack;
+  Keys: TMotionProperties;
+  Base, Previous: TMotionPose;
+  UpdateBase: Boolean;
+  procedure SetValue(Field: Integer; OldValue,NewValue: Single; var BaseValue: Single);
+  begin
+    if OldValue=NewValue then Exit;
+    if Keys.Count(Field)>0 then Keys.Put(Field,Doc.Frame,NewValue)
+    else
+    begin
+      BaseValue := NewValue;
+      UpdateBase := True;
+    end;
+  end;
+begin
+  T := Selected;
+  if T.PropertyKeys='' then
+  begin
+    T.Channel.Put(Doc.Frame,P,CurrentEase);
+    Exit;
+  end;
+  Base := T.Channel.Sample(Doc.Frame);
+  Previous := T.SamplePose(Doc.Frame);
+  UpdateBase := Base.Visible<>P.Visible;
+  Base.Visible := P.Visible;
+  Keys := TMotionProperties.Create(T.PropertyKeys);
+  try
+    SetValue(0,Previous.X,P.X,Base.X);
+    SetValue(1,Previous.Y,P.Y,Base.Y);
+    SetValue(2,Previous.ScaleX,P.ScaleX,Base.ScaleX);
+    SetValue(3,Previous.ScaleY,P.ScaleY,Base.ScaleY);
+    SetValue(4,Previous.Angle,P.Angle,Base.Angle);
+    SetValue(5,Previous.Opacity,P.Opacity,Base.Opacity);
+    if UpdateBase then T.Channel.Put(Doc.Frame,Base,CurrentEase);
+    T.PropertyKeys := Keys.Encode;
+  finally
+    Keys.Free;
+  end;
+end;
+
 procedure TMotionWindow.RecordPose;
 begin
   if (Selected = nil) or (Selected.Target = nil) or not Editable(Doc.Row,1) then Exit;
   SaveStep;
-  Selected.Channel.Put(Doc.Frame, Selected.Capture, CurrentEase);
+  StorePose(Selected.Capture);
   LastTarget := nil;
   RefreshView;
 end;
@@ -365,7 +412,7 @@ begin
   LastChange := GetTickCount64;
   LastPose := P;
   FitWidth := 0;
-  Selected.Channel.Put(Doc.Frame,P,CurrentEase);
+  StorePose(P);
   RefreshView;
 end;
 
@@ -527,7 +574,8 @@ begin
   Status := TLabel.Create(Self);
   Status.Parent := Footer;
   Status.AutoSize := False;
-  Status.SetBounds(10,12,440,20);
+  Status.SetBounds(10,12,364,20);
+  Button(Footer,380,72,68,'Lanes');
   Onion := TCheckBox.Create(Self);
   Onion.Parent := Footer;
   Onion.SetBounds(550,9,130,23);
@@ -562,6 +610,15 @@ begin
   Rows.Parent := Panel;
   Rows.Kind := sbVertical;
   Rows.Align := alRight;
+  TimelinePanel := Panel;
+  Lanes := TMotionLanes.Create(Self);
+  Lanes.Name := 'PropertyLanes';
+  Lanes.Visible := False;
+  Lanes.Parent := Panel;
+  Lanes.Align := alBottom;
+  Lanes.Height := 132;
+  Lanes.Top := 1;
+  Lanes.OnEdit := EditLane;
   Grid := Surface(Panel, PaintGrid);
   Stage := Surface(Self, PaintStage);
   FrameMenu := TPopupMenu.Create(Self);
@@ -1126,8 +1183,88 @@ begin
   SingleCell;
 end;
 
+procedure TMotionWindow.BindLanes;
+var
+  Track: TMotionTrack;
+begin
+  if (Lanes=nil) or not Lanes.Visible then Exit;
+  Track := Selected;
+  if Track=nil then
+    Lanes.Bind('',Scroll.Position,Cell,Doc.Frame,Doc.Duration,True)
+  else
+    Lanes.Bind(Track.EffectivePropertyKeys,Scroll.Position,Cell,Doc.Frame,Doc.Duration,
+      Track.Locked or Assigned(Track.SourceTimeline) or (Track.Channel.Count=0));
+end;
+
+procedure TMotionWindow.EditLane(Sender: TObject; Field,FromFrame,ToFrame,Action: Integer);
+const
+  Names: array[0..5] of string = ('X','Y','Scale X','Scale Y','Angle','Opacity');
+var
+  Track: TMotionTrack;
+  Keys: TMotionProperties;
+  TextValue, Encoded: string;
+  Value: Single;
+  P: TMotionPose;
+begin
+  if Drag or Assigned(Pending) or not InRange(Field,0,5) or
+    not InRange(ToFrame,0,Doc.Duration-1) or not InRange(FromFrame,0,Doc.Duration-1) then Exit;
+  StopPlayback;
+  Track := Selected;
+  if Action<>0 then
+  begin
+    if (Track=nil) or not Editable(Doc.Row,1) or (Track.Channel.Count=0) then Exit;
+    Keys := TMotionProperties.Create(Track.PropertyKeys);
+    try
+      case Action of
+        1: begin
+          P := Track.SamplePose(ToFrame);
+          case Field of
+            0: Value := P.X;
+            1: Value := P.Y;
+            2: Value := P.ScaleX;
+            3: Value := P.ScaleY;
+            4: Value := P.Angle;
+          else Value := P.Opacity;
+          end;
+          TextValue := FloatToStr(Value);
+          if not InputQuery(Format('Frame %d',[ToFrame+1]),Names[Field],TextValue) then Exit;
+          if not TryStrToFloat(TextValue,Value) or IsNan(Value) or IsInfinite(Value) or
+             ((Field=5) and not InRange(Value,0.0,1.0)) then
+          begin
+            Status.Caption := 'Enter a number. Opacity must be between 0 and 1.';
+            Exit;
+          end;
+          Keys.Put(Field,ToFrame,Value);
+        end;
+        2,3: if not Keys.MoveKey(Field,FromFrame,ToFrame,Action=3) then
+        begin
+          Status.Caption := 'Drop onto an empty frame in the same property.';
+          Exit;
+        end;
+        4: begin
+          if not Keys.HasKey(Field,FromFrame) then Exit;
+          Keys.Remove(Field,FromFrame);
+        end;
+      else Exit;
+      end;
+      Encoded := Keys.Encode;
+      if Encoded<>Track.PropertyKeys then
+      begin
+        SaveStep;
+        Track.PropertyKeys := Encoded;
+      end;
+    finally
+      Keys.Free;
+    end;
+  end;
+  Doc.Frame := ToFrame;
+  SingleCell;
+  RefreshView;
+end;
+
 procedure TMotionWindow.RefreshPaint(Sender: TObject);
 begin
+  BindLanes;
   Grid.Invalidate;
   Stage.Invalidate;
 end;
@@ -1382,6 +1519,14 @@ begin
   end;
   StopPlayback;
   case ID of
+    68: begin
+      Lanes.Visible := not Lanes.Visible;
+      if Lanes.Visible then
+        TimelinePanel.Height := Min(344,Max(245,ClientHeight-245))
+      else TimelinePanel.Height := 212;
+      RefreshView;
+      Exit;
+    end;
     65..67: begin
       AnimationAction(ID);
       Exit;
@@ -1468,7 +1613,10 @@ begin
       begin
         T := Doc.Tracks[Dest];
         if (ID = 47) and (T.EffectiveChannel <> T.Channel) then
+        begin
+          T.PropertyKeys := T.EffectivePropertyKeys;
           T.Channel.Assign(T.EffectiveChannel);
+        end;
         T.SourceTimeline := nil;
         T.SourceTrackName := '';
       end;
@@ -1601,7 +1749,7 @@ begin
     6: Restore(UndoList, RedoList);
     7: Restore(RedoList, UndoList);
     10: begin
-      P := T.Channel.Sample(Doc.Frame);
+      P := T.SamplePose(Doc.Frame);
       if not P.Visible then P := T.Capture;
       Values := TArray<string>.Create(FloatToStr(P.X), FloatToStr(P.Y),
         FloatToStr(P.Angle), FloatToStr(P.ScaleX), FloatToStr(P.ScaleY),
@@ -1616,7 +1764,7 @@ begin
       P.Opacity := EnsureRange(StrToFloat(Values[5]), 0.0, 1.0);
       P.Visible := True;
       SaveStep;
-      T.Channel.Put(Doc.Frame, P, CurrentEase);
+      StorePose(P);
     end;
     9: begin
       SaveStep;
@@ -2457,7 +2605,7 @@ begin
       end;
       PathKey := Selected.Channel[R];
     end;
-    StartPose := Selected.Channel.Sample(Doc.Frame);
+    StartPose := Selected.SamplePose(Doc.Frame);
     if not StartPose.Visible then Exit;
     Stage.Repaint;
     ActiveHandle := StageHandle(X,Y);
@@ -2569,7 +2717,7 @@ begin
     begin
       P := StartPose;
       TransformPose(P,X,Y,ssShift in Shift);
-      Selected.Channel.Put(Doc.Frame, P, CurrentEase);
+      StorePose(P);
     end;
   end
   else Exit;
