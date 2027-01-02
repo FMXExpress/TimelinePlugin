@@ -127,6 +127,31 @@ Hold Shift to preserve proportions. Drag the round handle to rotate about
 the marked FMX RotationCenter. Shift snaps rotation to 15 degree increments.
 Drag elsewhere on the stage to move. Each gesture takes one Undo step.
 
+### Rotation pivot
+
+Ctrl-drag on the stage with a visible, editable track selected to move
+the pivot marker. Turn off **Drag motion path** first. For precise placement,
+right-click the grid and choose **Set track pivot**. Enter percentages from
+the left and top. For example, 50 and 100 place the pivot at bottom center.
+**Use control pivot** returns to the FMX control's own RotationCenter.
+
+The pivot applies to the whole track. Changing it keeps authored X and Y
+keys intact, so rotated poses can shift on the stage. The draft does not
+modify the designer control. At runtime the track saves the previous
+RotationCenter on first use and restores it on unbind or override removal.
+The Object Inspector exposes OverridePivot, PivotX and PivotY, with normalized
+values from 0 to 1.
+
+### Property graph
+
+Right-click an unlocked local track with visible keys and choose **Property
+graph**. Pick X position, Y position, Scale X, Scale Y, angle or opacity.
+Drag a marker vertically, or use Previous and Next to select a key and
+type a value. Set or Enter updates the graph. Opacity ranges from 0 to 1.
+Apply commits the graph edits to the timeline draft in a single undo step.
+Cancel discards them. The properties share the same key times, easing and
+motion path. Use the timeline grid for retiming.
+
 ## Multi-track motion symbols
 
 Right-click the first destination row and choose **Browse motion symbols**.
@@ -403,7 +428,7 @@ handlers. It checks Cancel, locked edits, key creation, pose dragging,
 retiming, undo/redo, blank keys, custom easing and Apply. It then tests
 repeated embedded commits, external edit conflicts, Revert, target selection,
 auto key, FMX preview and disposal while playing. Optional -capture
-writes timeline.bmp and curve.bmp in the working directory. A passing run
+writes timeline.bmp, curve.bmp and graph.bmp in the working directory. A passing run
 prints PASS and exits with code 0. Use a desktop session.
 
 On Linux, copy the eleven Win64 executables into build and run

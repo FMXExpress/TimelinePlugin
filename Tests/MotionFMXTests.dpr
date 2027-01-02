@@ -35,6 +35,9 @@ begin
       Locked := True;
       Hidden := True;
       Mask := True;
+      OverridePivot := True;
+      PivotX := 0;
+      PivotY := 1;
     end;
     // Two unsigned 8-bit mono samples, 8000 Hz.
     Source.SetWave(TBytes.Create(82,73,70,70,38,0,0,0,87,65,86,69,
@@ -47,6 +50,8 @@ begin
     Restored.SetWave(nil);
     Check(Length(Restored.WaveBytes)=0,'wave removal');
     Check(Restored.Tracks[0].Mask, 'mask stream');
+    Check(Restored.Tracks[0].OverridePivot and (Restored.Tracks[0].EffectivePivotX = 0)
+      and (Restored.Tracks[0].EffectivePivotY = 1), 'pivot stream');
     Check(Restored.Tracks[0].Folder = 'Characters', 'folder stream');
     Check((Restored.Tracks[0].TrackName = 'Muted layer') and
       Restored.Tracks[0].Locked and Restored.Tracks[0].Hidden, 'streamed track metadata');
@@ -157,6 +162,66 @@ begin
     Child.Free;
     Root.Free;
     Probe.Free;
+  end;
+end;
+
+procedure CheckPivot;
+var
+  Line: TMotionTimeline;
+  First, Second: TRectangle;
+  Track: TMotionTrack;
+  Draft: TMotionTracks;
+begin
+  Line := TMotionTimeline.Create(nil);
+  Draft := TMotionTracks.Create(nil);
+  First := TRectangle.Create(nil);
+  Second := TRectangle.Create(nil);
+  try
+    First.RotationCenter.X := 0.25;
+    First.RotationCenter.Y := 0.75;
+    Second.RotationCenter.X := 0.5;
+    Second.RotationCenter.Y := 0.5;
+    Track := Line.Tracks.Bind(First);
+    Check(not Track.OverridePivot and (Track.PivotX = 0.5) and (Track.PivotY = 0.5),
+      'pivot defaults');
+    Check((Track.EffectivePivotX = 0.25) and (Track.EffectivePivotY = 0.75),
+      'pivot inherits target');
+    Track.PivotX := 1;
+    Track.PivotY := 0;
+    Track.OverridePivot := True;
+    Check(First.RotationCenter.X = 0.25,'pivot changed before seek');
+    try
+      Track.PivotX := -1;
+      Check(False,'invalid pivot accepted');
+    except
+      on ERangeError do ;
+    end;
+    Line.Seek(0);
+    Check((First.RotationCenter.X = 1) and (First.RotationCenter.Y = 0),'pivot applied');
+    Draft.Assign(Line.Tracks);
+    Check(Draft[0].OverridePivot and (Draft[0].PivotX = 1) and (Draft[0].PivotY = 0),
+      'draft pivot assignment');
+    Draft[0].OverridePivot := False;
+    Check(First.RotationCenter.X = 1,'draft reset changed live target');
+    Track.PivotX := 0.5;
+    Line.Seek(1);
+    Check(First.RotationCenter.X = 0.5,'pivot updated');
+    Track.OverridePivot := False;
+    Check((First.RotationCenter.X = 0.25) and (First.RotationCenter.Y = 0.75),
+      'pivot reset after multiple seeks');
+    Track.OverridePivot := True;
+    Line.Seek(2);
+    Track.Target := Second;
+    Check(First.RotationCenter.Y = 0.75,'pivot restored on rebind');
+    Line.Seek(3);
+    Check(Second.RotationCenter.Y = 0,'pivot applied to new target');
+    Track.Free;
+    Check(Second.RotationCenter.Y = 0.5,'pivot restored on delete');
+  finally
+    Draft.Free;
+    Line.Free;
+    Second.Free;
+    First.Free;
   end;
 end;
 
@@ -371,6 +436,7 @@ begin
     CheckLabels;
     CheckNested;
     CheckLayers;
+    CheckPivot;
     CheckLinkedTracks;
     if FindCmdLineSwitch('bench',True) then BenchmarkLinks;
     Run;

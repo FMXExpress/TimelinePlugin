@@ -17,7 +17,6 @@ uses
   FMX.Graphics, FMX.StdCtrls, MotionCore;
 
 type
-  TAccess = class(TControl);
   TLayer = record
     Track: TMotionTrack;
     Timeline: TMotionTimeline;
@@ -184,8 +183,8 @@ var
   begin
     C := Layer.Track.Target;
     A := Layer.Track.EffectiveChannel;
-    CX := C.Width * TAccess(C).RotationCenter.X;
-    CY := C.Height * TAccess(C).RotationCenter.Y;
+    CX := C.Width * Layer.Track.EffectivePivotX;
+    CY := C.Height * Layer.Track.EffectivePivotY;
     for K := 0 to 3 do Values[K] := nil;
     try
       for K := 0 to 3 do

@@ -21,7 +21,6 @@ uses
   MotionCore;
 
 type
-  TAccess = class(TControl);
   TLayer = record
     Track: TMotionTrack;
     Line: TMotionTimeline;
@@ -282,8 +281,8 @@ var
     else P := A.Sample(LocalFrame(Layers[Index].Line,F));
     if not P.Visible or (P.Opacity <= 0) or (P.ScaleX = 0) or (P.ScaleY = 0) then Exit;
     Alpha := Alpha*P.Opacity;
-    X := T.Target.Width*TAccess(T.Target).RotationCenter.X;
-    Y := T.Target.Height*TAccess(T.Target).RotationCenter.Y;
+    X := T.Target.Width*T.EffectivePivotX;
+    Y := T.Target.Height*T.EffectivePivotY;
     M := TMatrix.CreateTranslation(-X,-Y) * TMatrix.CreateScaling(P.ScaleX,P.ScaleY)
       * TMatrix.CreateRotation(DegToRad(P.Angle)) * TMatrix.CreateTranslation(P.X+X,P.Y+Y) * Base;
     State := Canvas.SaveState;

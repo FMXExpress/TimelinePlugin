@@ -3,7 +3,7 @@ unit MotionTimeline;
 interface
 
 uses
-  System.Classes, System.Generics.Collections, System.SysUtils, System.Diagnostics, FMX.Types, FMX.Controls,
+  System.Classes, System.Generics.Collections, System.Math, System.SysUtils, System.Diagnostics, FMX.Types, FMX.Controls,
   MotionCore;
 
 type
@@ -20,6 +20,12 @@ type
     FTrackName, FFolder: string;
     FLocked, FHidden, FMask, FGuide: Boolean;
     FAppliedMask, FAppliedGuide, FSavedClip, FSavedVisible: Boolean;
+    FOverridePivot, FAppliedPivot: Boolean;
+    FPivotX, FPivotY, FSavedPivotX, FSavedPivotY: Single;
+    procedure RestorePivot;
+    procedure SetOverridePivot(Value: Boolean);
+    procedure SetPivotX(Value: Single);
+    procedure SetPivotY(Value: Single);
     procedure RestoreLayer;
     procedure SetMask(Value: Boolean);
     procedure SetGuide(Value: Boolean);
@@ -35,6 +41,8 @@ type
     procedure Assign(Source: TPersistent); override;
     function Capture: TMotionPose;
     function EffectiveChannel: TMotionChannel;
+    function EffectivePivotX: Single;
+    function EffectivePivotY: Single;
     procedure Apply(Frame: Integer);
     property Channel: TMotionChannel read FChannel;
   published
@@ -43,6 +51,9 @@ type
     property Target: TControl read FTarget write SetTarget;
     property Folder: string read FFolder write FFolder;
     property TrackName: string read FTrackName write SetTrackName;
+    property OverridePivot: Boolean read FOverridePivot write SetOverridePivot default False;
+    property PivotX: Single read FPivotX write SetPivotX;
+    property PivotY: Single read FPivotY write SetPivotY;
     property Guide: Boolean read FGuide write SetGuide default False;
     property Mask: Boolean read FMask write SetMask default False;
     property Locked: Boolean read FLocked write FLocked default False;
@@ -148,6 +159,8 @@ type
 constructor TMotionTrack.Create(Collection: TCollection);
 begin
   inherited;
+  FPivotX := 0.5;
+  FPivotY := 0.5;
   FChannel := TMotionChannel.Create;
 end;
 
@@ -176,6 +189,9 @@ begin
     TrackName := TMotionTrack(Source).TrackName;
     Locked := TMotionTrack(Source).Locked;
     Hidden := TMotionTrack(Source).Hidden;
+    PivotX := TMotionTrack(Source).PivotX;
+    PivotY := TMotionTrack(Source).PivotY;
+    OverridePivot := TMotionTrack(Source).OverridePivot;
     Guide := TMotionTrack(Source).Guide;
     Mask := TMotionTrack(Source).Mask;
     Target := TMotionTrack(Source).Target;
@@ -191,8 +207,58 @@ begin
   if Result = '' then Result := inherited;
 end;
 
+function TMotionTrack.EffectivePivotX: Single;
+begin
+  if FOverridePivot then Exit(FPivotX);
+  if FTarget = nil then Exit(0.5);
+  Result := TTransformAccess(FTarget).RotationCenter.X;
+end;
+
+function TMotionTrack.EffectivePivotY: Single;
+begin
+  if FOverridePivot then Exit(FPivotY);
+  if FTarget = nil then Exit(0.5);
+  Result := TTransformAccess(FTarget).RotationCenter.Y;
+end;
+
+procedure TMotionTrack.RestorePivot;
+begin
+  if not FAppliedPivot then Exit;
+  FAppliedPivot := False;
+  if (FTarget = nil) or (csDestroying in FTarget.ComponentState) then Exit;
+  TTransformAccess(FTarget).RotationCenter.X := FSavedPivotX;
+  TTransformAccess(FTarget).RotationCenter.Y := FSavedPivotY;
+end;
+
+procedure TMotionTrack.SetOverridePivot(Value: Boolean);
+begin
+  if Value = FOverridePivot then Exit;
+  if not Value then RestorePivot;
+  FOverridePivot := Value;
+  Changed(False);
+end;
+
+procedure TMotionTrack.SetPivotX(Value: Single);
+begin
+  if IsNan(Value) or (Value < 0) or (Value > 1) then
+    raise ERangeError.Create('Pivot X must be between 0 and 1');
+  if FPivotX = Value then Exit;
+  FPivotX := Value;
+  Changed(False);
+end;
+
+procedure TMotionTrack.SetPivotY(Value: Single);
+begin
+  if IsNan(Value) or (Value < 0) or (Value > 1) then
+    raise ERangeError.Create('Pivot Y must be between 0 and 1');
+  if FPivotY = Value then Exit;
+  FPivotY := Value;
+  Changed(False);
+end;
+
 procedure TMotionTrack.RestoreLayer;
 begin
+  RestorePivot;
   if (FAppliedMask or FAppliedGuide) and Assigned(FTarget) and
      not (csDestroying in FTarget.ComponentState) then
   begin
@@ -317,6 +383,20 @@ begin
   P := Samples.Sample(Frame);
   if P.Visible then
   begin
+    if FOverridePivot then
+    begin
+      // Save once per binding. Draft copies never inherit the live backup.
+      if not FAppliedPivot then
+      begin
+        FSavedPivotX := TTransformAccess(FTarget).RotationCenter.X;
+        FSavedPivotY := TTransformAccess(FTarget).RotationCenter.Y;
+        FAppliedPivot := True;
+      end;
+      if TTransformAccess(FTarget).RotationCenter.X <> FPivotX then
+        TTransformAccess(FTarget).RotationCenter.X := FPivotX;
+      if TTransformAccess(FTarget).RotationCenter.Y <> FPivotY then
+        TTransformAccess(FTarget).RotationCenter.Y := FPivotY;
+    end;
     if FTarget.Position.X <> P.X then FTarget.Position.X := P.X;
     if FTarget.Position.Y <> P.Y then FTarget.Position.Y := P.Y;
     if TTransformAccess(FTarget).Scale.X <> P.ScaleX then TTransformAccess(FTarget).Scale.X := P.ScaleX;

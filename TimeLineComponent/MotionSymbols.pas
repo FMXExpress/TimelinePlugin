@@ -149,6 +149,9 @@ var
       Linked.Locked := Item.Locked;
       Linked.Guide := Item.Guide;
       Linked.Mask := Item.Mask;
+      Linked.PivotX := Item.PivotX;
+      Linked.PivotY := Item.PivotY;
+      Linked.OverridePivot := Item.OverridePivot;
       Linked.Channel.Assign(Item.Channel);
       Linked.SourceTrackName := Item.TrackName;
       Linked.SourceTimeline := Source;

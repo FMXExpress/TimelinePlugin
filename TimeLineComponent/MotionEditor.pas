@@ -17,7 +17,7 @@ uses
   Winapi.Windows, System.Types, System.SysUtils, System.Math,
   System.Diagnostics, System.Generics.Collections, Vcl.Graphics, Vcl.Dialogs,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Menus,
-  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport, MotionGIF, MotionHTML, MotionGallery, MotionAVI;
+  MotionCore, MotionCurveEditor, MotionPreview, MotionPresets, MotionClips, MotionLibrary, MotionAudio, MotionExport, MotionGIF, MotionHTML, MotionGallery, MotionAVI, MotionGraph;
 
 const
   LabelWidth = 148;
@@ -92,6 +92,7 @@ type
     HandlesVisible: Boolean;
     ActiveHandle, GripSize: Integer;
     Pivot, DragPivot: TPoint;
+    StartPivotX, StartPivotY: Double;
     PreviousAngle, DragAngle: Double;
     PathMode: TCheckBox;
     PathKey: TMotionKey;
@@ -210,6 +211,9 @@ begin
         W.WriteString(T.Folder);
         W.WriteString(IntToHex(NativeUInt(T.SourceTimeline),SizeOf(Pointer)*2));
         W.WriteString(T.SourceTrackName);
+        W.WriteBoolean(T.OverridePivot);
+        W.WriteFloat(T.PivotX);
+        W.WriteFloat(T.PivotY);
         W.WriteBoolean(T.Guide);
         W.WriteBoolean(T.Mask);
         W.WriteBoolean(T.Hidden);
@@ -561,6 +565,9 @@ begin
   Command('Paste keys',13);
   Command('-',0);
   Command('Edit pose...',10);
+  Command('Property graph...',62);
+  Command('Set track pivot...',63);
+  Command('Use control pivot',64);
   Command('Edit easing...',22);
   Command('Straighten path',28);
   Command('-',0);
@@ -609,6 +616,8 @@ begin
   Grid.PopupMenu := FrameMenu;
   Grid.Name := 'FrameGrid';
   Stage.Name := 'MotionStage';
+  Stage.ShowHint := True;
+  Stage.Hint := 'Drag to move. Drag a corner to resize or the round handle to rotate. Ctrl+drag to move the pivot.';
   Stage.ShowHint := True;
   Stage.Hint := 'Drag a square to resize or the round handle to rotate. Shift preserves proportions or snaps to 15 degrees.';
   Grid.ShowHint := True;
@@ -1220,6 +1229,8 @@ var
   NewName: string;
   Dest: Integer;
   Current: TBytes;
+  Scratch: TMotionChannel;
+  PX, PY: Double;
 begin
   ID := TComponent(Sender).Tag;
   if ID in [5,11,12,13] then
@@ -1254,6 +1265,55 @@ begin
   end;
   StopPlayback;
   case ID of
+    62: begin
+      T := Selected;
+      if (T = nil) or not Editable(Doc.Row,1) then Exit;
+      if T.Channel.Count = 0 then
+      begin
+        Status.Caption := 'Insert a key before editing the property graph.';
+        Exit;
+      end;
+      Scratch := TMotionChannel.Create;
+      try
+        Scratch.Assign(T.Channel);
+        if not EditMotionGraph(Scratch,Doc.Duration,Doc.Frame) then Exit;
+        SaveStep;
+        T.Channel.Assign(Scratch);
+      finally
+        Scratch.Free;
+      end;
+      RefreshView;
+      Exit;
+    end;
+    63,64: begin
+      T := Selected;
+      if (T = nil) or not Editable(Doc.Row,1) then Exit;
+      if ID = 64 then
+      begin
+        if not T.OverridePivot then Exit;
+        SaveStep;
+        T.OverridePivot := False;
+      end
+      else
+      begin
+        Values := TArray<string>.Create(FloatToStr(100*T.EffectivePivotX),
+          FloatToStr(100*T.EffectivePivotY));
+        if not InputQuery('Rotation pivot for entire track',
+          ['Horizontal (% from left)','Vertical (% from top)'],Values) then Exit;
+        if not TryStrToFloat(Values[0],PX) or not TryStrToFloat(Values[1],PY)
+          or not InRange(PX,0.0,100.0) or not InRange(PY,0.0,100.0) then
+        begin
+          Status.Caption := 'Pivot percentages must be between 0 and 100.';
+          Exit;
+        end;
+        SaveStep;
+        T.PivotX := PX/100;
+        T.PivotY := PY/100;
+        T.OverridePivot := True;
+      end;
+      RefreshView;
+      Exit;
+    end;
     49,50: begin
       T := Selected;
       if (T = nil) or T.Locked then Exit;
@@ -1943,8 +2003,8 @@ begin
   Pose.ScaleX := (W+DW)/Target.Width;
   Pose.ScaleY := (H+DH)/Target.Height;
   // Compensate for the moving rotation center to pin the opposite corner.
-  RX := Target.RotationCenter.X;
-  RY := Target.RotationCenter.Y;
+  RX := Selected.EffectivePivotX;
+  RY := Selected.EffectivePivotY;
   Pose.X := Pose.X - RX*DW - C*(AX-RX)*DW + S*(AY-RY)*DH;
   Pose.Y := Pose.Y - RY*DH - S*(AX-RX)*DW - C*(AY-RY)*DH;
 end;
@@ -1997,8 +2057,8 @@ var
           ((J+1 < A.Count) and (K.Ease <> meHold) and (A[J+1].Pose.Angle <> 0));
         if Rotates then
         begin
-          CX := W * TPreviewAccess(T.Target).RotationCenter.X;
-          CY := H * TPreviewAccess(T.Target).RotationCenter.Y;
+          CX := W * T.EffectivePivotX;
+          CY := H * T.EffectivePivotY;
           Radius := Hypot(Max(Abs(CX), Abs(W-CX)), Max(Abs(CY), Abs(H-CY)));
           FitLeft := Min(FitLeft, P.X + CX - Radius);
           FitTop := Min(FitTop, P.Y + CY - Radius);
@@ -2078,8 +2138,8 @@ var
     if not P.Visible then Exit;
     W := Target.Width * P.ScaleX;
     H := Target.Height * P.ScaleY;
-    CX := W * TPreviewAccess(Target).RotationCenter.X;
-    CY := H * TPreviewAccess(Target).RotationCenter.Y;
+    CX := W * Doc.Tracks[Index].EffectivePivotX;
+    CY := H * Doc.Tracks[Index].EffectivePivotY;
     Angle := DegToRad(P.Angle);
     Sine := Sin(Angle);
     Cosine := Cos(Angle);
@@ -2277,6 +2337,14 @@ begin
     if not StartPose.Visible then Exit;
     Stage.Repaint;
     ActiveHandle := StageHandle(X,Y);
+    if (ssCtrl in Shift) and HandlesVisible and not PathMode.Checked then
+    begin
+      if (Abs(Selected.Target.Width*StartPose.ScaleX) < 0.001) or
+         (Abs(Selected.Target.Height*StartPose.ScaleY) < 0.001) then Exit;
+      ActiveHandle := 5;
+      StartPivotX := Selected.EffectivePivotX;
+      StartPivotY := Selected.EffectivePivotY;
+    end;
     if ActiveHandle = 4 then
     begin
       DragPivot := Pivot;
@@ -2355,7 +2423,18 @@ begin
       SaveStep;
       SavedDrag := True;
     end;
-    if PathMode.Checked then
+    if ActiveHandle = 5 then
+    begin
+      // The pivot itself is invariant under rotation. Use the original
+      // bounds throughout the drag and keep authored positions untouched.
+      if (Selected.Target.Width <= 0) or (Selected.Target.Height <= 0) then Exit;
+      Selected.PivotX := EnsureRange(StartPivotX+(X-Origin.X)/
+        (Zoom*Selected.Target.Width*StartPose.ScaleX),0.0,1.0);
+      Selected.PivotY := EnsureRange(StartPivotY+(Y-Origin.Y)/
+        (Zoom*Selected.Target.Height*StartPose.ScaleY),0.0,1.0);
+      Selected.OverridePivot := True;
+    end
+    else if PathMode.Checked then
     begin
       if PathKey.Ease = meHold then
         Selected.Channel.Put(PathKey.Frame,PathKey.Pose,meLinear);

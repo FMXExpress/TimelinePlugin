@@ -15,6 +15,7 @@ uses
   MotionGIF in '..\TimeLineComponent\MotionGIF.pas',
   MotionAVI in '..\TimeLineComponent\MotionAVI.pas',
   MotionGallery in '..\TimeLineComponent\MotionGallery.pas',
+  MotionGraph in '..\TimeLineComponent\MotionGraph.pas',
   MotionHTML in '..\TimeLineComponent\MotionHTML.pas',
   MotionSymbols in '..\TimeLineComponent\MotionSymbols.pas',
   MotionTimeline in '..\TimeLineComponent\MotionTimeline.pas',
@@ -265,7 +266,8 @@ begin
   for I := 0 to Screen.FormCount - 1 do
     if Screen.Forms[I].Visible and
       (((Pass = 2) and (Screen.Forms[I].Caption = 'Custom easing')) or
-       ((Pass <> 2) and Assigned(Screen.Forms[I].FindComponent('FrameGrid')))) then
+       ((Pass = 3) and Assigned(Screen.Forms[I].FindComponent('GraphPlot'))) or
+       ((Pass < 2) and Assigned(Screen.Forms[I].FindComponent('FrameGrid')))) then
     begin
       F := Screen.Forms[I];
       Break;
@@ -273,6 +275,15 @@ begin
   if F = nil then F := Screen.ActiveForm;
   try
     Check(Assigned(F), 'No active window');
+    if Pass = 3 then
+    begin
+      Check(Assigned(F.FindComponent('GraphValue')), 'Property graph missing');
+      (F.FindComponent('GraphValue') as TEdit).Text := '56';
+      (F.FindComponent('GraphSet') as TButton).Click;
+      Snapshot(F,'graph');
+      (F.FindComponent('GraphApply') as TButton).Click;
+      Exit;
+    end;
     if Pass = 2 then
     begin
       Check(F.Caption = 'Custom easing', 'Curve editor missing');
@@ -321,6 +332,16 @@ begin
     if Failure <> '' then raise Exception.Create(Failure);
     F.Repaint;
     Snapshot(F,'timeline');
+    Pass := 3;
+    Timer.Enabled := True;
+    for I := 0 to Grid.PopupMenu.Items.Count-1 do
+      if Grid.PopupMenu.Items[I].Tag = 62 then
+      begin
+        Grid.PopupMenu.Items[I].Click;
+        Break;
+      end;
+    Timer.Enabled := False;
+    if Failure <> '' then raise Exception.Create(Failure);
     Press(F,'Apply');
   except
     on E: Exception do
@@ -361,6 +382,20 @@ begin
     Z := Min((Stage.Width-32)/640,(Stage.Height-32)/360);
     Left := (Stage.Width-Round(640*Z)) div 2;
     Top := (Stage.Height-Round(360*Z)) div 2;
+    Stage.Repaint;
+    Stage.OnMouseDown(Stage,mbLeft,[ssLeft,ssCtrl],Left+Round(72*Z),Top+Round(56*Z));
+    Stage.OnMouseMove(Stage,[ssLeft,ssCtrl],Left+Round(84*Z),Top+Round(44*Z));
+    Stage.OnMouseUp(Stage,mbLeft,[],Left+Round(84*Z),Top+Round(44*Z));
+    Check(not TestLine.Tracks[0].OverridePivot,'Draft pivot leaked before Apply');
+    Press(Editor,'Undo');
+    Press(Editor,'Redo');
+    Press(Editor,'Apply');
+    Check(TestLine.Tracks[0].OverridePivot and
+      (Abs(TestLine.Tracks[0].PivotX-0.75)<0.05) and
+      (Abs(TestLine.Tracks[0].PivotY-0.25)<0.05) and
+      (TestLine.Tracks[0].Channel.Sample(0).X=48),'Pivot drag or history');
+    TestLine.Tracks.Assign(Line.Tracks);
+    Press(Editor,'Revert');
     DragGrip(Left+Round(96*Z),Top+Round(80*Z),20,10);
     Check((P.ScaleX>1) and (Abs(P.ScaleX-P.ScaleY)<0.001) and
       (Abs(P.X-48)<0.001) and (Abs(P.Y-32)<0.001),'Proportional corner drag');
@@ -396,6 +431,7 @@ begin
       raise Exception.Create('Apply failed: ' + Failure);
     Check(Line.FrameCount = 120, 'Locked edit changed duration');
     A := Line.Tracks[0].Channel;
+    Check((A[0].Pose.X=56) and (A[0].Pose.Y=32),'Graph did not isolate X');
     Check(A.HasKey(12) and not A.HasKey(10), 'Drag and redo');
     Check((A.Sample(12).X > 48) and (A.Sample(12).Y > 32), 'Stage drag');
     Check(A.HasKey(15) and not A.Sample(15).Visible, 'Blank key');

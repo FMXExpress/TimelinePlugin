@@ -147,7 +147,6 @@ begin
   Result.HitTest := False;
   Result.Width := Source.Width;
   Result.Height := Source.Height;
-  TPreviewAccess(Result).RotationCenter.Assign(TPreviewAccess(Source).RotationCenter);
 end;
 
 procedure TMotionPreview.Rebuild(const Rows: TArray<TPreviewRow>);
@@ -283,6 +282,10 @@ var
     Visual := TPreviewAccess(FVisuals[Slot]);
     Visual.Visible := Pose.Visible;
     if not Pose.Visible then Exit;
+    // Cached visuals and onion copies follow the draft, even when the target
+    // identity stays the same across an edit, Undo or Revert.
+    Visual.RotationCenter.X := Track.EffectivePivotX;
+    Visual.RotationCenter.Y := Track.EffectivePivotY;
     Visual.Position.X := Pose.X;
     Visual.Position.Y := Pose.Y;
     Visual.Scale.X := Pose.ScaleX;

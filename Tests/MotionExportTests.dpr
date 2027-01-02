@@ -25,6 +25,7 @@ var
   Ball: TCircle;
   Caption: TText;
   T: TMotionTrack;
+  P: TMotionPose;
   Name, SVG: string;
 begin
   Name := System.IOUtils.TPath.GetTempFileName;
@@ -61,6 +62,18 @@ begin
     Check(Pos('values="10 10;10 10;40 10;10 10"',SVG)>0,'nested samples');
     Check((Root.CurrentFrame=2) and (Child.CurrentFrame=1) and
       (Ball.Position.X=30),'export changed runtime');
+    Draft[0].PivotX := 0.25;
+    Draft[0].PivotY := 0.75;
+    Draft[0].OverridePivot := True;
+    P := TMotionPose.AtXY(3,4);
+    P.Angle := 30;
+    P.ScaleX := 2;
+    P.ScaleY := 0.5;
+    Draft[0].Channel.Put(0,P,meHold);
+    SVG := MotionSVGText(Draft,4,8,Root);
+    Check(Pos('translate(28 79)',SVG)>0,'pivot position');
+    Check(Pos('translate(-25 -75)',SVG)>0,'draft pivot');
+    Check(not Root.Tracks[0].OverridePivot,'export modified source pivot');
     Draft[0].Hidden := True;
     ExportMotionSVG(Name,Draft,4,8,Root);
     SVG := TFile.ReadAllText(Name);
